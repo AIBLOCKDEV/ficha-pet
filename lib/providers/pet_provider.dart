@@ -121,8 +121,9 @@ class PetProvider with ChangeNotifier {
 
       // Intentar sincronizar desde el servidor remoto (bidireccional dueño <-> vet)
       if (_activeUserId.isNotEmpty) {
-        final remotePets = await _apiService.fetchPetsRemote(_activeUserId);
-        if (remotePets != null && remotePets.isNotEmpty) {
+        final remoteRes = await _apiService.fetchPetsRemote();
+        final remotePets = remoteRes.data;
+        if (remoteRes.isOk && remotePets != null && remotePets.isNotEmpty) {
           for (final remote in remotePets) {
             final idx = _allPets.indexWhere((p) => p.id == remote.id);
             if (idx == -1) {
@@ -204,11 +205,11 @@ class PetProvider with ChangeNotifier {
     }
 
     // 1. Intentar vincular directamente contra el servidor remoto
-    final remoteLinked = await _apiService.linkPetForVetRemote(
-      vetId: _activeUserId,
+    final remoteRes = await _apiService.linkPetForVetRemote(
       petId: parsed.petId,
       shareCode: parsed.shareCode,
     );
+    final remoteLinked = remoteRes.data;
 
     if (remoteLinked != null) {
       final idx = _allPets.indexWhere((p) => p.id == remoteLinked.id);
@@ -300,9 +301,11 @@ class PetProvider with ChangeNotifier {
       await _storageService.savePets(_allPets);
       if (_activeUserId.isNotEmpty) {
         if (updatedPet != null) {
-          await _apiService.updateSinglePetRemote(updatedPet);
+          await _apiService.upsertPetRemote(updatedPet);
         } else {
-          await _apiService.syncPetsRemote(_activeUserId, pets);
+          for (final p in pets) {
+            await _apiService.upsertPetRemote(p);
+          }
         }
       }
       await _refreshNotifications();

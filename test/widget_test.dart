@@ -1,10 +1,16 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:ficha_pet/models/pet.dart';
 import 'package:ficha_pet/providers/auth_provider.dart';
 import 'package:ficha_pet/providers/pet_provider.dart';
+import 'package:ficha_pet/services/api_service.dart';
 import 'package:ficha_pet/services/notification_service.dart';
+import 'package:ficha_pet/services/secure_session_storage.dart';
 import 'package:ficha_pet/utils/date_utils.dart';
 import 'package:ficha_pet/utils/pet_labels.dart';
 
@@ -17,6 +23,101 @@ Pet _pet({String name = 'Toby', String weight = '', String nextVaccine = ''}) {
     weight: weight,
     nextVaccineDate: nextVaccine,
   );
+}
+
+ApiService _createInMemoryServerApi(SecureSessionStorage session) {
+  final usersByEmail = <String, Map<String, dynamic>>{};
+  final passwordsById = <String, String>{};
+  final petsById = <int, Map<String, dynamic>>{};
+  var seq = 1;
+
+  String? userIdFromHeader(http.Request req) {
+    final auth = req.headers['Authorization'] ?? '';
+    if (!auth.startsWith('Bearer tok_')) return null;
+    return auth.substring('Bearer tok_'.length);
+  }
+
+  final client = MockClient((req) async {
+    final path = req.url.path;
+    if (req.method == 'POST' && path.endsWith('/auth/register')) {
+      final body = json.decode(req.body) as Map<String, dynamic>;
+      final email = body['email'].toString().toLowerCase();
+      if (usersByEmail.containsKey(email)) {
+        return http.Response(json.encode({'error': 'Duplicado'}), 409);
+      }
+      final id = 'usr_${seq++}';
+      final user = {
+        'id': id,
+        'name': body['name'],
+        'email': email,
+        'phone': body['phone'] ?? '',
+        'role': body['role'] ?? 'owner',
+        'clinicName': body['clinicName'] ?? '',
+        'createdAt': DateTime.now().toIso8601String(),
+      };
+      usersByEmail[email] = user;
+      passwordsById[id] = body['password'].toString();
+      return http.Response(json.encode({'token': 'tok_$id', 'user': user}), 201);
+    }
+
+    if (req.method == 'POST' && path.endsWith('/auth/login')) {
+      final body = json.decode(req.body) as Map<String, dynamic>;
+      final email = body['email'].toString().toLowerCase();
+      final user = usersByEmail[email];
+      if (user == null || passwordsById[user['id']] != body['password']) {
+        return http.Response(json.encode({'error': 'Credenciales inválidas'}), 401);
+      }
+      return http.Response(
+        json.encode({'token': 'tok_${user['id']}', 'user': user}),
+        200,
+      );
+    }
+
+    final uid = userIdFromHeader(req);
+    if (uid == null) {
+      return http.Response(json.encode({'error': 'Unauthorized'}), 401);
+    }
+
+    if (req.method == 'GET' && path.endsWith('/pets')) {
+      final list = petsById.values.where((p) {
+        final vets = (p['linkedVetIds'] as List?)?.cast<String>() ?? const [];
+        return p['ownerId'] == uid || vets.contains(uid);
+      }).toList();
+      return http.Response(json.encode({'pets': list}), 200);
+    }
+
+    if (req.method == 'POST' && path.endsWith('/vet/link')) {
+      final body = json.decode(req.body) as Map<String, dynamic>;
+      final code = body['shareCode']?.toString().toUpperCase() ?? '';
+      for (final p in petsById.values) {
+        if (p['shareCode'] == code) {
+          final vets = List<String>.from((p['linkedVetIds'] as List?) ?? []);
+          if (!vets.contains(uid)) vets.add(uid);
+          p['linkedVetIds'] = vets;
+          return http.Response(json.encode({'pet': p}), 200);
+        }
+      }
+      return http.Response(json.encode({'error': 'No encontrado'}), 404);
+    }
+
+    final putMatch = RegExp(r'/pets/(\d+)$').firstMatch(path);
+    if (req.method == 'PUT' && putMatch != null) {
+      final id = int.parse(putMatch.group(1)!);
+      final body = json.decode(req.body) as Map<String, dynamic>;
+      final incoming = Map<String, dynamic>.from(body['pet'] as Map);
+      final existing = petsById[id];
+      if (existing != null) {
+        incoming['ownerId'] = existing['ownerId'];
+        incoming['linkedVetIds'] = existing['linkedVetIds'];
+      }
+      petsById[id] = incoming;
+      return http.Response(json.encode({'pet': incoming}), 200);
+    }
+
+    return http.Response('{}', 404);
+  });
+
+  return ApiService(client: client, sessionStorage: session);
 }
 
 void main() {
@@ -38,13 +139,15 @@ void main() {
   });
 
   test('Registro, login y aislamiento de mascotas por usuario', () async {
-    final auth = AuthProvider();
-    final provider = PetProvider();
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    final api = _createInMemoryServerApi(session);
+    final auth = AuthProvider(apiService: api, sessionStorage: session);
+    final provider = PetProvider(apiService: api);
 
     final userA = await auth.register(
       name: 'Ana',
       email: 'ana@test.com',
-      password: '1234',
+      password: 'Password123',
     );
     await provider.setActiveUser(userA);
     await provider.addPet(_pet(name: 'Luna', weight: '8'));
@@ -54,7 +157,7 @@ void main() {
     final userB = await auth.register(
       name: 'Carlos',
       email: 'carlos@test.com',
-      password: '1234',
+      password: 'Password123',
     );
     await provider.setActiveUser(userB);
     expect(provider.pets, isEmpty);
@@ -62,22 +165,22 @@ void main() {
     await provider.addPet(_pet(name: 'Thor', weight: '22'));
     expect(provider.pets.map((p) => p.name), ['Thor']);
 
-    // Al volver a iniciar sesión como Ana, sólo ve a Luna
-    await auth.login(email: 'ana@test.com', password: '1234');
+    await auth.login(email: 'ana@test.com', password: 'Password123');
     await provider.setActiveUser(auth.currentUser);
     expect(provider.pets.map((p) => p.name), ['Luna']);
   });
 
   test('Veterinario escanea QR y sincroniza actualizaciones bidireccionalmente',
       () async {
-    final auth = AuthProvider();
-    final provider = PetProvider();
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    final api = _createInMemoryServerApi(session);
+    final auth = AuthProvider(apiService: api, sessionStorage: session);
+    final provider = PetProvider(apiService: api);
 
-    // 1. Dueño crea a su mascota
     final owner = await auth.register(
       name: 'Dueño Test',
       email: 'dueno@test.com',
-      password: '1234',
+      password: 'Password123',
       role: 'owner',
     );
     await provider.setActiveUser(owner);
@@ -85,12 +188,11 @@ void main() {
     final yoya = provider.pets.first;
     final qrCode = yoya.shareCode;
 
-    // 2. Veterinario se registra y escanea el QR clínico de Yoya
     await auth.logout();
     final vet = await auth.register(
       name: 'Dra. Vet',
       email: 'vet@test.com',
-      password: '1234',
+      password: 'Password123',
       role: 'vet',
       clinicName: 'Clínica Central',
     );
@@ -101,7 +203,6 @@ void main() {
     expect(linked.name, 'Yoya');
     expect(provider.pets.length, 1);
 
-    // 3. Veterinario actualiza el peso e historial médico de Yoya
     await provider.updatePet(linked.copyWith(
       weight: '6.8',
       medicalHistory: [
@@ -112,17 +213,15 @@ void main() {
       ],
     ));
 
-    // 4. El dueño inicia sesión y ve la actualización del veterinario
-    await auth.login(email: 'dueno@test.com', password: '1234');
+    await auth.login(email: 'dueno@test.com', password: 'Password123');
     await provider.setActiveUser(auth.currentUser);
     final updatedForOwner = provider.pets.first;
     expect(updatedForOwner.weight, '6.8');
     expect(updatedForOwner.medicalHistory.length, 1);
     expect(updatedForOwner.medicalHistory.first.text, contains('Dra. Vet'));
 
-    // 5. El dueño actualiza el peso a 7.0 y el veterinario también lo ve
     await provider.updatePet(updatedForOwner.copyWith(weight: '7.0'));
-    await auth.login(email: 'vet@test.com', password: '1234');
+    await auth.login(email: 'vet@test.com', password: 'Password123');
     await provider.setActiveUser(auth.currentUser);
     expect(provider.pets.first.weight, '7.0');
   });
@@ -146,7 +245,6 @@ void main() {
     expect(reminders.first.isOverdue, isTrue);
     expect(reminders.first.pushCadenceBadge, contains('cada 2 días'));
 
-    // Verifica que NotificationService programa repetición cada 2 días
     final service = NotificationService();
     final schedule = service.buildSchedulePreview(
       pets: provider.pets,

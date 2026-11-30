@@ -1,30 +1,49 @@
 import 'dart:convert';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ficha_pet/models/user.dart';
 import 'package:ficha_pet/services/api_service.dart';
+import 'package:ficha_pet/services/secure_session_storage.dart';
+import 'package:ficha_pet/utils/app_config.dart';
 
 class AuthProvider with ChangeNotifier {
   static const String _usersKey = 'registered_users_v2';
-  static const String _passwordsKey = 'registered_passwords_v2';
-  static const String _activeUserIdKey = 'active_user_id_v2';
+  static const String _legacyPasswordsKey = 'registered_passwords_v2';
+  static const String _legacyActiveUserIdKey = 'active_user_id_v2';
 
   final ApiService _apiService;
+  final SecureSessionStorage _sessionStorage;
+
   AppUser? _currentUser;
   bool _isInitialized = false;
   bool _isBusy = false;
   bool _isServerConnected = false;
+  bool _needsReauth = false;
+  Future<void> Function(String userId)? _onAccountDeleted;
 
-  AuthProvider({ApiService? apiService})
-      : _apiService = apiService ?? ApiService();
+  AuthProvider({
+    ApiService? apiService,
+    SecureSessionStorage? sessionStorage,
+  })  : _sessionStorage = sessionStorage ?? SecureSessionStorage(),
+        _apiService = apiService ?? ApiService(sessionStorage: sessionStorage);
 
   AppUser? get currentUser => _currentUser;
   bool get isAuthenticated => _currentUser != null;
   bool get isInitialized => _isInitialized;
   bool get isBusy => _isBusy;
   bool get isServerConnected => _isServerConnected;
+  bool get needsReauth => _needsReauth;
+
+  void setOnAccountDeleted(Future<void> Function(String userId)? callback) {
+    _onAccountDeleted = callback;
+  }
+
+  void markNeedsReauth() {
+    if (_needsReauth) return;
+    _needsReauth = true;
+    notifyListeners();
+  }
 
   ThemeMode get themeMode {
     switch (_currentUser?.themeMode) {
@@ -39,18 +58,21 @@ class AuthProvider with ChangeNotifier {
 
   int get themeSeedIndex => _currentUser?.themeSeedIndex ?? 0;
 
-  static String _hashPassword(String password) {
-    final bytes = utf8.encode('fichapet_salt_${password.trim()}');
-    return sha256.convert(bytes).toString();
-  }
-
   Future<void> initialize() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final activeId = prefs.getString(_activeUserIdKey);
+      // Limpia claves inseguras heredadas de v2.0 si existieran
+      await prefs.remove(_legacyPasswordsKey);
+      await prefs.remove(_legacyActiveUserIdKey);
+
+      final activeId = await _sessionStorage.readActiveUserId();
+      final token = await _sessionStorage.readToken();
       final users = await _loadAllUsers(prefs);
 
-      if (activeId != null && activeId.isNotEmpty) {
+      if (activeId != null &&
+          activeId.isNotEmpty &&
+          token != null &&
+          token.isNotEmpty) {
         for (final u in users) {
           if (u.id == activeId) {
             _currentUser = u;
@@ -82,28 +104,13 @@ class AuthProvider with ChangeNotifier {
   }
 
   Future<void> _saveAllUsers(
-      SharedPreferences prefs, List<AppUser> users) async {
+    SharedPreferences prefs,
+    List<AppUser> users,
+  ) async {
     final encoded = json.encode(users.map((u) => u.toJson()).toList());
     await prefs.setString(_usersKey, encoded);
   }
 
-  Future<Map<String, String>> _loadPasswords(SharedPreferences prefs) async {
-    final raw = prefs.getString(_passwordsKey);
-    if (raw == null || raw.isEmpty) return {};
-    try {
-      final map = json.decode(raw) as Map<String, dynamic>;
-      return map.map((k, v) => MapEntry(k, v.toString()));
-    } catch (_) {
-      return {};
-    }
-  }
-
-  Future<void> _savePasswords(
-      SharedPreferences prefs, Map<String, String> passwords) async {
-    await prefs.setString(_passwordsKey, json.encode(passwords));
-  }
-
-  /// Registra un nuevo usuario (Dueño o Veterinario) y abre su sesión automáticamente.
   Future<AppUser> register({
     required String name,
     required String email,
@@ -112,52 +119,52 @@ class AuthProvider with ChangeNotifier {
     String role = 'owner',
     String clinicName = '',
   }) async {
+    final cleanEmail = email.trim().toLowerCase();
+    final cleanName = name.trim();
+    if (cleanName.length < 2) {
+      throw StateError('Ingresa tu nombre completo');
+    }
+    if (!cleanEmail.contains('@') || !cleanEmail.contains('.')) {
+      throw StateError('Ingresa un correo válido');
+    }
+    if (password.length < 8) {
+      throw StateError('La contraseña debe tener al menos 8 caracteres');
+    }
+
     _isBusy = true;
     notifyListeners();
     try {
-      final cleanEmail = email.trim().toLowerCase();
-      final cleanName = name.trim();
-      final prefs = await SharedPreferences.getInstance();
-      final users = await _loadAllUsers(prefs);
-
-      if (users.any((u) => u.email.toLowerCase() == cleanEmail)) {
-        throw StateError('Ya existe una cuenta registrada con este correo');
-      }
-
-      final id = 'usr_${DateTime.now().millisecondsSinceEpoch}';
-      final passwordHash = _hashPassword(password);
-
-      // Intenta registrar también en el servidor backend si está activo
-      final remoteUser = await _apiService.registerRemote(
-        id: id,
+      final res = await _apiService.registerRemote(
         name: cleanName,
         email: cleanEmail,
-        passwordHash: passwordHash,
+        password: password,
         phone: phone.trim(),
-        role: role,
-        clinicName: clinicName.trim(),
+        role: role == 'vet' ? 'vet' : 'owner',
+        clinicName: role == 'vet' ? clinicName.trim() : '',
       );
-      _isServerConnected = remoteUser != null;
 
-      final user = remoteUser ??
-          AppUser(
-            id: id,
-            name: cleanName,
-            email: cleanEmail,
-            phone: phone.trim(),
-            role: role == 'vet' ? 'vet' : 'owner',
-            clinicName: clinicName.trim(),
-            createdAt: DateTime.now().toIso8601String(),
+      if (!res.isOk || res.data == null) {
+        if (res.isNetworkError) {
+          _isServerConnected = false;
+          throw StateError(
+            'Conéctate al servidor para crear una cuenta nueva.',
           );
+        }
+        throw StateError(res.message ?? 'No se pudo registrar la cuenta');
+      }
 
+      final user = res.data!.user;
+      _isServerConnected = true;
+      _needsReauth = false;
+
+      final prefs = await SharedPreferences.getInstance();
+      final users = await _loadAllUsers(prefs);
+      users.removeWhere((u) => u.id == user.id || u.email.toLowerCase() == cleanEmail);
       users.add(user);
       await _saveAllUsers(prefs, users);
 
-      final passwords = await _loadPasswords(prefs);
-      passwords[user.id] = passwordHash;
-      await _savePasswords(prefs, passwords);
-
-      await prefs.setString(_activeUserIdKey, user.id);
+      await _sessionStorage.saveActiveUserId(user.id);
+      await _sessionStorage.saveOfflineVerifier(user.id, password);
       _currentUser = user;
       return user;
     } finally {
@@ -166,41 +173,49 @@ class AuthProvider with ChangeNotifier {
     }
   }
 
-  /// Inicia sesión con correo y contraseña.
   Future<AppUser> login({
     required String email,
     required String password,
   }) async {
+    final cleanEmail = email.trim().toLowerCase();
+    if (password.isEmpty) {
+      throw StateError('Ingresa tu contraseña');
+    }
+
     _isBusy = true;
     notifyListeners();
     try {
-      final cleanEmail = email.trim().toLowerCase();
-      final passwordHash = _hashPassword(password);
       final prefs = await SharedPreferences.getInstance();
       final users = await _loadAllUsers(prefs);
-      final passwords = await _loadPasswords(prefs);
 
-      // Primero intentamos con el servidor remoto si está activo
-      final remoteUser = await _apiService.loginRemote(
+      final res = await _apiService.loginRemote(
         email: cleanEmail,
-        passwordHash: passwordHash,
+        password: password,
       );
-      if (remoteUser != null) {
+
+      if (res.isOk && res.data != null) {
+        final remoteUser = res.data!.user;
         _isServerConnected = true;
+        _needsReauth = false;
+
         final existingIdx = users.indexWhere((u) => u.id == remoteUser.id);
         if (existingIdx == -1) {
           users.add(remoteUser);
         } else {
           users[existingIdx] = remoteUser;
         }
-        passwords[remoteUser.id] = passwordHash;
         await _saveAllUsers(prefs, users);
-        await _savePasswords(prefs, passwords);
-        await prefs.setString(_activeUserIdKey, remoteUser.id);
+        await _sessionStorage.saveActiveUserId(remoteUser.id);
+        await _sessionStorage.saveOfflineVerifier(remoteUser.id, password);
         _currentUser = remoteUser;
         return remoteUser;
       }
 
+      if (!res.isNetworkError) {
+        throw StateError(res.message ?? 'Credenciales inválidas');
+      }
+
+      _isServerConnected = false;
       AppUser? found;
       for (final u in users) {
         if (u.email.toLowerCase() == cleanEmail) {
@@ -208,17 +223,19 @@ class AuthProvider with ChangeNotifier {
           break;
         }
       }
-
       if (found == null) {
-        throw StateError('No encontramos una cuenta con ese correo');
+        throw StateError(
+          'Sin conexión al servidor y sin sesión previa en este dispositivo',
+        );
       }
 
-      final storedHash = passwords[found.id];
-      if (storedHash != null && storedHash != passwordHash) {
+      final verified =
+          await _sessionStorage.verifyOfflinePassword(found.id, password);
+      if (!verified) {
         throw StateError('Contraseña incorrecta');
       }
 
-      await prefs.setString(_activeUserIdKey, found.id);
+      await _sessionStorage.saveActiveUserId(found.id);
       _currentUser = found;
       return found;
     } finally {
@@ -227,53 +244,64 @@ class AuthProvider with ChangeNotifier {
     }
   }
 
-  /// Ingreso rápido con cuenta de demostración.
-  Future<AppUser> loginDemo() async {
-    final prefs = await SharedPreferences.getInstance();
-    final users = await _loadAllUsers(prefs);
-    const demoEmail = 'demo@fichapet.app';
-
-    for (final u in users) {
-      if (u.email.toLowerCase() == demoEmail) {
-        await prefs.setString(_activeUserIdKey, u.id);
-        _currentUser = u;
-        notifyListeners();
-        return u;
-      }
+  Future<AppUser> reauthenticate(String password) async {
+    final user = _currentUser;
+    if (user == null) {
+      throw StateError('No hay sesión activa');
     }
-
-    return register(
-      name: 'Usuario Demo',
-      email: demoEmail,
-      password: 'demo1234',
-      phone: '+56 9 5551 2345',
-      role: 'owner',
+    final res = await _apiService.loginRemote(
+      email: user.email,
+      password: password,
     );
+    if (!res.isOk || res.data == null) {
+      throw StateError(res.message ?? 'No se pudo validar tu contraseña');
+    }
+    _needsReauth = false;
+    _isServerConnected = true;
+    _currentUser = res.data!.user;
+    await _sessionStorage.saveActiveUserId(res.data!.user.id);
+    await _sessionStorage.saveOfflineVerifier(res.data!.user.id, password);
+    notifyListeners();
+    return res.data!.user;
   }
 
-  /// Ingreso rápido con cuenta de Veterinario de demostración.
-  Future<AppUser> loginDemoVet() async {
-    final prefs = await SharedPreferences.getInstance();
-    final users = await _loadAllUsers(prefs);
-    const vetEmail = 'vet@fichapet.app';
-
-    for (final u in users) {
-      if (u.email.toLowerCase() == vetEmail) {
-        await prefs.setString(_activeUserIdKey, u.id);
-        _currentUser = u;
-        notifyListeners();
-        return u;
-      }
+  Future<AppUser> loginDemo() async {
+    if (!AppConfig.devMode) {
+      throw StateError('Acceso demo deshabilitado en producción');
     }
+    const demoEmail = 'demo@fichapet.app';
+    const demoPass = 'Demo12345';
+    try {
+      return await login(email: demoEmail, password: demoPass);
+    } catch (_) {
+      return register(
+        name: 'Usuario Demo',
+        email: demoEmail,
+        password: demoPass,
+        phone: '+56 9 5551 2345',
+        role: 'owner',
+      );
+    }
+  }
 
-    return register(
-      name: 'Dra. Sofía Vet',
-      email: vetEmail,
-      password: 'vet1234',
-      phone: '+56 9 8880 1122',
-      role: 'vet',
-      clinicName: 'Clínica Veterinaria Ficha Pet',
-    );
+  Future<AppUser> loginDemoVet() async {
+    if (!AppConfig.devMode) {
+      throw StateError('Acceso demo deshabilitado en producción');
+    }
+    const vetEmail = 'vet@fichapet.app';
+    const vetPass = 'Vet123456';
+    try {
+      return await login(email: vetEmail, password: vetPass);
+    } catch (_) {
+      return register(
+        name: 'Dra. Sofía Vet',
+        email: vetEmail,
+        password: vetPass,
+        phone: '+56 9 8880 1122',
+        role: 'vet',
+        clinicName: 'Clínica Veterinaria Ficha Pet',
+      );
+    }
   }
 
   Future<void> updateProfile({
@@ -311,13 +339,69 @@ class AuthProvider with ChangeNotifier {
     await _saveAllUsers(prefs, users);
     _currentUser = updated;
     notifyListeners();
+
+    final remoteRes = await _apiService.updateProfileRemote(updated);
+    if (remoteRes.isOk && remoteRes.data != null) {
+      _isServerConnected = true;
+      _currentUser = remoteRes.data!;
+      final refreshed = await _loadAllUsers(prefs);
+      final rIdx = refreshed.indexWhere((u) => u.id == user.id);
+      if (rIdx != -1) {
+        refreshed[rIdx] = remoteRes.data!;
+        await _saveAllUsers(prefs, refreshed);
+      }
+      notifyListeners();
+    } else if (remoteRes.error == ApiErrorKind.unauthorized) {
+      markNeedsReauth();
+    }
+  }
+
+  Future<void> deleteAccount() async {
+    final user = _currentUser;
+    if (user == null) {
+      throw StateError('No hay cuenta activa');
+    }
+
+    _isBusy = true;
+    notifyListeners();
+    try {
+      final res = await _apiService.deleteAccountRemote();
+      if (!res.isOk) {
+        if (res.error == ApiErrorKind.unauthorized) {
+          markNeedsReauth();
+          throw StateError(
+            'Tu sesión expiró. Vuelve a iniciar sesión para eliminar tu cuenta del servidor.',
+          );
+        }
+        throw StateError(
+          res.message ??
+              'Necesitas conexión al servidor para eliminar tu cuenta por completo.',
+        );
+      }
+
+      if (_onAccountDeleted != null) {
+        await _onAccountDeleted!(user.id);
+      }
+
+      final prefs = await SharedPreferences.getInstance();
+      final users = await _loadAllUsers(prefs);
+      users.removeWhere((u) => u.id == user.id);
+      await _saveAllUsers(prefs, users);
+      await _sessionStorage.clearUserCredentials(user.id);
+
+      _currentUser = null;
+      _needsReauth = false;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
   }
 
   Future<void> logout() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_activeUserIdKey);
-    await _apiService.setToken(null);
+    await _sessionStorage.saveActiveUserId(null);
+    await _sessionStorage.saveToken(null);
     _currentUser = null;
+    _needsReauth = false;
     notifyListeners();
   }
 }

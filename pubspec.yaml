@@ -1,7 +1,7 @@
 name: ficha_pet
 description: Aplicación multiplataforma para gestión de salud y recordatorios de mascotas
 publish_to: 'none'
-version: 2.0.0+2
+version: 2.1.0+3
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
@@ -13,16 +13,19 @@ dependencies:
     sdk: flutter
 
   # UI y diseño Material You
-  cupertino_icons: ^1.0.6
+  cupertino_icons: ^1.0.8
 
-  # Estado, red y almacenamiento
+  # Estado, red, seguridad y almacenamiento
   provider: ^6.1.1
   shared_preferences: ^2.2.2
-  http: any
-  crypto: any
+  flutter_secure_storage: ^11.2.0
+  path_provider: ^2.1.6
+  http: ^1.5.0
+  crypto: ^3.0.6
 
   # Manejo de imágenes y archivos
   image_picker: ^1.0.7
+  image: ^4.5.4
 
   # Gráficos
   fl_chart: ^0.65.0
@@ -31,11 +34,17 @@ dependencies:
   pdf: ^3.10.7
   printing: ^5.12.0
 
-  # QR codes
+  # QR codes y escáner por cámara
   qr_flutter: ^4.1.0
+  mobile_scanner: ^7.5.0
+
+  # Notificaciones locales nativas
+  flutter_local_notifications: ^23.0.4
+  timezone: ^0.11.2
+  flutter_timezone: ^5.1.1
 
   # Utilidades
-  intl: any
+  intl: ^0.20.2
   url_launcher: ^6.2.2
 
 dev_dependencies:
@@ -47,3 +56,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/images/
+    - assets/fonts/

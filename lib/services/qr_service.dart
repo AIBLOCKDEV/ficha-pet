@@ -15,52 +15,45 @@ class ParsedClinicalQR {
 }
 
 class QRService {
-  /// Genera el payload clínico oficial de Ficha Pet para que un veterinario
-  /// pueda escanearlo desde la app y vincular la ficha con sincronización bidireccional.
   static String buildQRPayload(Pet pet) {
     final data = {
       'app': 'ficha_pet',
       'v': 2,
       'petId': pet.id,
-      'ownerId': pet.ownerId,
       'shareCode': pet.shareCode,
-      'name': pet.name,
-      'type': pet.type,
-      'breed': pet.breed,
     };
     return json.encode(data);
   }
 
-  /// Interpreta tanto el JSON completo del QR escaneado como el código corto `FP-XXXXXX`
-  /// o el ID numérico de la mascota.
   static ParsedClinicalQR? parseQRPayload(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;
 
     if (trimmed.startsWith('{')) {
       try {
-        final map = json.decode(trimmed) as Map<String, dynamic>;
-        final petId = (map['petId'] as num?)?.toInt() ?? (map['id'] as num?)?.toInt();
-        final shareCode = map['shareCode']?.toString().trim().toUpperCase() ?? '';
+        final decoded = json.decode(trimmed);
+        if (decoded is! Map<String, dynamic>) return null;
+        final petId =
+            (decoded['petId'] as num?)?.toInt() ?? (decoded['id'] as num?)?.toInt();
+        final shareCode =
+            decoded['shareCode']?.toString().trim().toUpperCase() ?? '';
         if (petId != null || shareCode.isNotEmpty) {
           return ParsedClinicalQR(petId: petId, shareCode: shareCode);
         }
+        return null;
       } catch (_) {
         return null;
       }
     }
 
     final upper = trimmed.toUpperCase();
-    if (upper.startsWith('FP-')) {
+    if (RegExp(r'^FP-[A-Z0-9]{6,12}$').hasMatch(upper)) {
       return ParsedClinicalQR(shareCode: upper);
     }
-
-    final asInt = int.tryParse(trimmed);
-    if (asInt != null) {
-      return ParsedClinicalQR(petId: asInt);
+    if (RegExp(r'^[A-Z0-9]{6,12}$').hasMatch(upper)) {
+      return ParsedClinicalQR(shareCode: 'FP-$upper');
     }
-
-    return ParsedClinicalQR(shareCode: 'FP-$upper');
+    return null;
   }
 
   static Widget generateQRCode(Pet pet, {double size = 210}) {

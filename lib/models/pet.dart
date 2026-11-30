@@ -1,7 +1,13 @@
+import 'dart:math';
+
 class Pet {
+  static const String _shareAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  static final Random _secureRandom = Random.secure();
+
   int? id;
   String ownerId;
   List<String> linkedVetIds;
+  String shareCode;
   String name;
   String type; // 'dog' or 'cat'
   String birthday;
@@ -19,11 +25,15 @@ class Pet {
   List<WeightHistoryEntry> weightHistory;
   PetFiles files;
   EmergencyContact emergencyContact;
+  String ownerUpdatedAt;
+  String clinicalUpdatedAt;
+  String updatedAt;
 
   Pet({
     this.id,
     this.ownerId = '',
     this.linkedVetIds = const [],
+    String? shareCode,
     required this.name,
     required this.type,
     required this.birthday,
@@ -41,9 +51,30 @@ class Pet {
     required this.weightHistory,
     required this.files,
     required this.emergencyContact,
-  });
+    this.ownerUpdatedAt = '',
+    this.clinicalUpdatedAt = '',
+    this.updatedAt = '',
+  }) : shareCode = (shareCode != null && shareCode.trim().isNotEmpty)
+            ? shareCode.trim().toUpperCase()
+            : generateShareCode();
+
+  static int generateSecureId() {
+    // Positive 48-bit random integer safe in JS/SQLite/JSON.
+    final high = _secureRandom.nextInt(0x7FFF) + 1;
+    final low = _secureRandom.nextInt(0xFFFFFFFF);
+    return (high << 32) | low;
+  }
+
+  static String generateShareCode() {
+    final buffer = StringBuffer('FP-');
+    for (var i = 0; i < 8; i++) {
+      buffer.write(_shareAlphabet[_secureRandom.nextInt(_shareAlphabet.length)]);
+    }
+    return buffer.toString();
+  }
 
   factory Pet.empty() {
+    final nowIso = DateTime.now().toUtc().toIso8601String();
     return Pet(
       name: '',
       type: '',
@@ -62,17 +93,14 @@ class Pet {
       weightHistory: [],
       files: PetFiles.empty(),
       emergencyContact: EmergencyContact.empty(),
+      ownerUpdatedAt: nowIso,
+      clinicalUpdatedAt: nowIso,
+      updatedAt: nowIso,
     );
   }
 
-  /// Código corto clínico único para vincular desde la app del veterinario.
-  String get shareCode {
-    final raw = (id ?? 0).toString();
-    final suffix = raw.length > 6 ? raw.substring(raw.length - 6) : raw.padLeft(6, '0');
-    return 'FP-$suffix';
-  }
-
   factory Pet.fromJson(Map<String, dynamic> json) {
+    final fallbackShare = json['shareCode']?.toString().trim() ?? '';
     return Pet(
       id: (json['id'] as num?)?.toInt(),
       ownerId: json['ownerId']?.toString() ?? '',
@@ -80,38 +108,52 @@ class Pet {
               ?.map((e) => e.toString())
               .toList() ??
           const [],
-      name: json['name'] ?? '',
-      type: json['type'] ?? '',
-      birthday: json['birthday'] ?? '',
+      shareCode: fallbackShare.isNotEmpty ? fallbackShare : generateShareCode(),
+      name: json['name']?.toString() ?? '',
+      type: json['type']?.toString() ?? '',
+      birthday: json['birthday']?.toString() ?? '',
       weight: json['weight']?.toString() ?? '',
-      gender: json['gender'] ?? '',
-      breed: json['breed'] ?? '',
-      chip: json['chip'] ?? '',
-      lastVaccineDate: json['lastVaccineDate'] ?? '',
-      nextVaccineDate: json['nextVaccineDate'] ?? '',
-      vaccineType: json['vaccineType'] ?? '',
-      lastDewormingDate: json['lastDewormingDate'] ?? '',
-      nextDewormingDate: json['nextDewormingDate'] ?? '',
-      dewormingProduct: json['dewormingProduct'] ?? '',
+      gender: json['gender']?.toString() ?? '',
+      breed: json['breed']?.toString() ?? '',
+      chip: json['chip']?.toString() ?? '',
+      lastVaccineDate: json['lastVaccineDate']?.toString() ?? '',
+      nextVaccineDate: json['nextVaccineDate']?.toString() ?? '',
+      vaccineType: json['vaccineType']?.toString() ?? '',
+      lastDewormingDate: json['lastDewormingDate']?.toString() ?? '',
+      nextDewormingDate: json['nextDewormingDate']?.toString() ?? '',
+      dewormingProduct: json['dewormingProduct']?.toString() ?? '',
       medicalHistory: (json['medicalHistory'] as List<dynamic>?)
-              ?.map((e) => MedicalHistoryEntry.fromJson(e))
+              ?.whereType<Map<String, dynamic>>()
+              .map(MedicalHistoryEntry.fromJson)
               .toList() ??
           [],
       weightHistory: (json['weightHistory'] as List<dynamic>?)
-              ?.map((e) => WeightHistoryEntry.fromJson(e))
+              ?.whereType<Map<String, dynamic>>()
+              .map(WeightHistoryEntry.fromJson)
               .toList() ??
           [],
-      files: PetFiles.fromJson(json['files'] ?? {}),
+      files: PetFiles.fromJson(
+        json['files'] is Map<String, dynamic>
+            ? json['files'] as Map<String, dynamic>
+            : const {},
+      ),
       emergencyContact: EmergencyContact.fromJson(
-          json['emergencyContact'] ?? {}),
+        json['emergencyContact'] is Map<String, dynamic>
+            ? json['emergencyContact'] as Map<String, dynamic>
+            : const {},
+      ),
+      ownerUpdatedAt: json['ownerUpdatedAt']?.toString() ?? '',
+      clinicalUpdatedAt: json['clinicalUpdatedAt']?.toString() ?? '',
+      updatedAt: json['updatedAt']?.toString() ?? '',
     );
   }
 
-  Map<String, dynamic> toJson() {
+  Map<String, dynamic> toJson({bool includeLocalPaths = true}) {
     return {
       'id': id,
       'ownerId': ownerId,
       'linkedVetIds': linkedVetIds,
+      'shareCode': shareCode,
       'name': name,
       'type': type,
       'birthday': birthday,
@@ -127,8 +169,11 @@ class Pet {
       'dewormingProduct': dewormingProduct,
       'medicalHistory': medicalHistory.map((e) => e.toJson()).toList(),
       'weightHistory': weightHistory.map((e) => e.toJson()).toList(),
-      'files': files.toJson(),
+      'files': files.toJson(includeLocalPaths: includeLocalPaths),
       'emergencyContact': emergencyContact.toJson(),
+      'ownerUpdatedAt': ownerUpdatedAt,
+      'clinicalUpdatedAt': clinicalUpdatedAt,
+      'updatedAt': updatedAt,
     };
   }
 
@@ -136,6 +181,7 @@ class Pet {
     int? id,
     String? ownerId,
     List<String>? linkedVetIds,
+    String? shareCode,
     String? name,
     String? type,
     String? birthday,
@@ -153,11 +199,15 @@ class Pet {
     List<WeightHistoryEntry>? weightHistory,
     PetFiles? files,
     EmergencyContact? emergencyContact,
+    String? ownerUpdatedAt,
+    String? clinicalUpdatedAt,
+    String? updatedAt,
   }) {
     return Pet(
       id: id ?? this.id,
       ownerId: ownerId ?? this.ownerId,
       linkedVetIds: linkedVetIds ?? this.linkedVetIds,
+      shareCode: shareCode ?? this.shareCode,
       name: name ?? this.name,
       type: type ?? this.type,
       birthday: birthday ?? this.birthday,
@@ -175,28 +225,39 @@ class Pet {
       weightHistory: weightHistory ?? this.weightHistory,
       files: files ?? this.files,
       emergencyContact: emergencyContact ?? this.emergencyContact,
+      ownerUpdatedAt: ownerUpdatedAt ?? this.ownerUpdatedAt,
+      clinicalUpdatedAt: clinicalUpdatedAt ?? this.clinicalUpdatedAt,
+      updatedAt: updatedAt ?? this.updatedAt,
     );
   }
 }
 
 class MedicalHistoryEntry {
+  String id;
   String date;
   String text;
 
   MedicalHistoryEntry({
+    String? id,
     required this.date,
     required this.text,
-  });
+  }) : id = (id != null && id.isNotEmpty)
+            ? id
+            : '${date}_${text.hashCode.toRadixString(36)}';
 
   factory MedicalHistoryEntry.fromJson(Map<String, dynamic> json) {
+    final date = json['date']?.toString() ?? '';
+    final text = json['text']?.toString() ?? '';
     return MedicalHistoryEntry(
-      date: json['date'] ?? '',
-      text: json['text'] ?? '',
+      id: json['id']?.toString(),
+      date: date,
+      text: text,
     );
   }
 
   Map<String, dynamic> toJson() {
     return {
+      'id': id,
       'date': date,
       'text': text,
     };
@@ -214,8 +275,8 @@ class WeightHistoryEntry {
 
   factory WeightHistoryEntry.fromJson(Map<String, dynamic> json) {
     return WeightHistoryEntry(
-      date: json['date'] ?? '',
-      weight: (json['weight'] is num) ? json['weight'].toDouble() : 0.0,
+      date: json['date']?.toString() ?? '',
+      weight: (json['weight'] is num) ? (json['weight'] as num).toDouble() : 0.0,
     );
   }
 
@@ -229,67 +290,104 @@ class WeightHistoryEntry {
 
 class PetFiles {
   String petImage;
+  String petImageLocalPath;
   String vaccineCard;
+  String vaccineCardLocalPath;
   List<ExamFile> exams;
 
   PetFiles({
     required this.petImage,
+    this.petImageLocalPath = '',
     required this.vaccineCard,
+    this.vaccineCardLocalPath = '',
     required this.exams,
   });
 
   factory PetFiles.empty() {
     return PetFiles(
       petImage: '',
+      petImageLocalPath: '',
       vaccineCard: '',
+      vaccineCardLocalPath: '',
       exams: [],
     );
   }
 
   factory PetFiles.fromJson(Map<String, dynamic> json) {
     return PetFiles(
-      petImage: json['petImage'] ?? '',
-      vaccineCard: json['vaccineCard'] ?? '',
+      petImage: json['petImage']?.toString() ?? '',
+      petImageLocalPath: json['petImageLocalPath']?.toString() ?? '',
+      vaccineCard: json['vaccineCard']?.toString() ?? '',
+      vaccineCardLocalPath: json['vaccineCardLocalPath']?.toString() ?? '',
       exams: (json['exams'] as List<dynamic>?)
-              ?.map((e) => ExamFile.fromJson(e))
+              ?.whereType<Map<String, dynamic>>()
+              .map(ExamFile.fromJson)
               .toList() ??
           [],
     );
   }
 
-  Map<String, dynamic> toJson() {
+  Map<String, dynamic> toJson({bool includeLocalPaths = true}) {
     return {
       'petImage': petImage,
+      if (includeLocalPaths) 'petImageLocalPath': petImageLocalPath,
       'vaccineCard': vaccineCard,
-      'exams': exams.map((e) => e.toJson()).toList(),
+      if (includeLocalPaths) 'vaccineCardLocalPath': vaccineCardLocalPath,
+      'exams': exams.map((e) => e.toJson(includeLocalPaths: includeLocalPaths)).toList(),
     };
+  }
+
+  PetFiles copyWith({
+    String? petImage,
+    String? petImageLocalPath,
+    String? vaccineCard,
+    String? vaccineCardLocalPath,
+    List<ExamFile>? exams,
+  }) {
+    return PetFiles(
+      petImage: petImage ?? this.petImage,
+      petImageLocalPath: petImageLocalPath ?? this.petImageLocalPath,
+      vaccineCard: vaccineCard ?? this.vaccineCard,
+      vaccineCardLocalPath: vaccineCardLocalPath ?? this.vaccineCardLocalPath,
+      exams: exams ?? this.exams,
+    );
   }
 }
 
 class ExamFile {
+  String id;
   String name;
   String type;
   String data;
+  String localPath;
 
   ExamFile({
+    String? id,
     required this.name,
     required this.type,
     required this.data,
-  });
+    this.localPath = '',
+  }) : id = (id != null && id.isNotEmpty)
+            ? id
+            : 'ex_${Pet.generateSecureId()}';
 
   factory ExamFile.fromJson(Map<String, dynamic> json) {
     return ExamFile(
-      name: json['name'] ?? '',
-      type: json['type'] ?? '',
-      data: json['data'] ?? '',
+      id: json['id']?.toString(),
+      name: json['name']?.toString() ?? '',
+      type: json['type']?.toString() ?? '',
+      data: json['data']?.toString() ?? '',
+      localPath: json['localPath']?.toString() ?? '',
     );
   }
 
-  Map<String, dynamic> toJson() {
+  Map<String, dynamic> toJson({bool includeLocalPaths = true}) {
     return {
+      'id': id,
       'name': name,
       'type': type,
       'data': data,
+      if (includeLocalPaths) 'localPath': localPath,
     };
   }
 }
@@ -315,9 +413,9 @@ class EmergencyContact {
 
   factory EmergencyContact.fromJson(Map<String, dynamic> json) {
     return EmergencyContact(
-      name: json['name'] ?? '',
-      phone: json['phone'] ?? '',
-      address: json['address'] ?? '',
+      name: json['name']?.toString() ?? '',
+      phone: json['phone']?.toString() ?? '',
+      address: json['address']?.toString() ?? '',
     );
   }
 
@@ -329,4 +427,3 @@ class EmergencyContact {
     };
   }
 }
-

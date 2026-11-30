@@ -86,6 +86,22 @@ ApiService _createInMemoryServerApi(SecureSessionStorage session) {
       return http.Response(json.encode({'pets': list}), 200);
     }
 
+    if (req.method == 'POST' && path.endsWith('/pets/sync')) {
+      final list = petsById.values.where((p) {
+        final vets = (p['linkedVetIds'] as List?)?.cast<String>() ?? const [];
+        return p['ownerId'] == uid || vets.contains(uid);
+      }).toList();
+      return http.Response(
+        json.encode({
+          'pets': list,
+          'deletedIds': <int>[],
+          'activePetIds': list.map((p) => p['id']).toList(),
+          'serverTime': DateTime.now().toUtc().toIso8601String(),
+        }),
+        200,
+      );
+    }
+
     if (req.method == 'POST' && path.endsWith('/vet/link')) {
       final body = json.decode(req.body) as Map<String, dynamic>;
       final code = body['shareCode']?.toString().toUpperCase() ?? '';

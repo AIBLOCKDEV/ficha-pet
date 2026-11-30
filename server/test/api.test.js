@@ -257,6 +257,7 @@ test('Review Focus #1: linked vet only updates clinical fields, owner delete use
     });
     assert.equal(syncRes.status, 200);
     assert.ok(syncRes.json.deletedIds.includes(55001));
+    assert.deepEqual(syncRes.json.activePetIds, []);
     assert.deepEqual(syncRes.json.pets, []);
   } finally {
     await srv.close();

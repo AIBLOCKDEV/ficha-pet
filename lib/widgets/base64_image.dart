@@ -1,10 +1,9 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
-/// Decodifica un data URI (`data:image/png;base64,...`) o una cadena base64
-/// pura a bytes. Devuelve `null` si no es válido.
 Uint8List? decodeBase64Image(String? source) {
   if (source == null || source.isEmpty) return null;
   try {
@@ -18,9 +17,11 @@ Uint8List? decodeBase64Image(String? source) {
   }
 }
 
-/// Muestra una imagen almacenada como base64. Si falla, muestra [placeholder].
-class Base64Image extends StatelessWidget {
+/// Renderiza imágenes desde archivo local (`localPath`) o Base64 con caché en
+/// estado, evitando decodificaciones síncronas dentro de `build()`.
+class Base64Image extends StatefulWidget {
   final String? source;
+  final String? localPath;
   final BoxFit fit;
   final Widget placeholder;
   final double? width;
@@ -29,6 +30,7 @@ class Base64Image extends StatelessWidget {
   const Base64Image({
     super.key,
     required this.source,
+    this.localPath,
     required this.placeholder,
     this.fit = BoxFit.cover,
     this.width,
@@ -36,16 +38,63 @@ class Base64Image extends StatelessWidget {
   });
 
   @override
+  State<Base64Image> createState() => _Base64ImageState();
+}
+
+class _Base64ImageState extends State<Base64Image> {
+  Uint8List? _cachedBytes;
+  File? _cachedFile;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveSource();
+  }
+
+  @override
+  void didUpdateWidget(covariant Base64Image oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.localPath != widget.localPath ||
+        oldWidget.source != widget.source) {
+      _resolveSource();
+    }
+  }
+
+  void _resolveSource() {
+    final lp = widget.localPath?.trim() ?? '';
+    if (lp.isNotEmpty) {
+      final f = File(lp);
+      if (f.existsSync()) {
+        _cachedFile = f;
+        _cachedBytes = null;
+        return;
+      }
+    }
+    _cachedFile = null;
+    _cachedBytes = decodeBase64Image(widget.source);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final bytes = decodeBase64Image(source);
-    if (bytes == null) return placeholder;
+    if (_cachedFile != null) {
+      return Image.file(
+        _cachedFile!,
+        fit: widget.fit,
+        width: widget.width,
+        height: widget.height,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => widget.placeholder,
+      );
+    }
+    final bytes = _cachedBytes;
+    if (bytes == null) return widget.placeholder;
     return Image.memory(
       bytes,
-      fit: fit,
-      width: width,
-      height: height,
+      fit: widget.fit,
+      width: widget.width,
+      height: widget.height,
       gaplessPlayback: true,
-      errorBuilder: (_, __, ___) => placeholder,
+      errorBuilder: (_, __, ___) => widget.placeholder,
     );
   }
 }

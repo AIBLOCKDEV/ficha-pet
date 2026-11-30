@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/date_symbol_data_local.dart';
@@ -28,7 +30,18 @@ class MyApp extends StatelessWidget {
           create: (_) => PetProvider(),
           update: (_, auth, petProvider) {
             final provider = petProvider ?? PetProvider();
-            provider.setActiveUser(auth.currentUser);
+            provider.setOnUnauthorized(auth.markNeedsReauth);
+            auth.setOnAccountDeleted(provider.deleteAllDataForUser);
+
+            final nextUser = auth.currentUser;
+            final shouldSyncUser = provider.activeUserId != (nextUser?.id ?? '') ||
+                provider.isActiveUserVet != (nextUser?.isVet ?? false) ||
+                provider.advanceDays != (nextUser?.advanceDays ?? 14) ||
+                provider.pushEnabled != (nextUser?.pushEnabled ?? true);
+
+            if (shouldSyncUser) {
+              scheduleMicrotask(() => provider.setActiveUser(nextUser));
+            }
             return provider;
           },
         ),

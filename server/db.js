@@ -570,7 +570,9 @@ class DbStore {
     }
 
     const serverTime = new Date().toISOString();
-    const pets = this.listPetsForUser(userId).filter((pet) => {
+    const allUserPets = this.listPetsForUser(userId);
+    const activePetIds = allUserPets.map((pet) => Number(pet.id));
+    const pets = allUserPets.filter((pet) => {
       if (!sinceIso) return true;
       return isNewerIso(pet.updatedAt, sinceIso);
     });
@@ -588,6 +590,7 @@ class DbStore {
     return {
       pets,
       deletedIds: tombstoneRows.map((r) => Number(r.pet_id)),
+      activePetIds,
       serverTime,
     };
   }

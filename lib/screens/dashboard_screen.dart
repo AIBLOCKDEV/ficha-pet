@@ -627,7 +627,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   ) async {
     final controller = TextEditingController();
     final scheme = Theme.of(context).colorScheme;
-    final quickPets = provider.unlinkedPetsInDevice;
 
     final scannedInput = await showDialog<String>(
       context: context,
@@ -647,7 +646,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Pega el contenido del QR escaneado o ingresa el código clínico (ej. FP-557584) que aparece en la ficha del dueño:',
+                  'Ingresa el código clínico (ej. FP-AB12CD34) que aparece en la ficha del dueño:',
                   style: TextStyle(
                     fontSize: 13,
                     color: scheme.onSurfaceVariant,
@@ -659,40 +658,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   autofocus: true,
                   decoration: const InputDecoration(
                     labelText: 'Código clínico o texto QR',
-                    hintText: 'Ej.: FP-557584',
+                    hintText: 'Ej.: FP-AB12CD34',
                     prefixIcon: Icon(Icons.qr_code_2_rounded),
                   ),
                 ),
-                if (quickPets.isNotEmpty) ...[
-                  const SizedBox(height: 18),
-                  Text(
-                    'Mascotas detectadas listas para vincular (demo QR):',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  ...quickPets.map(
-                    (p) => ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      leading: CircleAvatar(
-                        backgroundColor: scheme.secondaryContainer,
-                        foregroundColor: scheme.onSecondaryContainer,
-                        child: const Icon(Icons.pets_rounded, size: 18),
-                      ),
-                      title: Text(p.name.isNotEmpty ? p.name : 'Mascota'),
-                      subtitle: Text('${p.breed} · ${p.shareCode}'),
-                      trailing: FilledButton.tonal(
-                        onPressed: () =>
-                            Navigator.pop(dialogContext, p.shareCode),
-                        child: const Text('Vincular'),
-                      ),
-                    ),
-                  ),
-                ],
               ],
             ),
           ),

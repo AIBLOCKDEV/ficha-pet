@@ -22,11 +22,24 @@ class AuthProvider with ChangeNotifier {
   bool _needsReauth = false;
   Future<void> Function(String userId)? _onAccountDeleted;
 
-  AuthProvider({
+  factory AuthProvider({
     ApiService? apiService,
     SecureSessionStorage? sessionStorage,
-  })  : _sessionStorage = sessionStorage ?? SecureSessionStorage(),
-        _apiService = apiService ?? ApiService(sessionStorage: sessionStorage);
+  }) {
+    final resolvedSession = sessionStorage ?? SecureSessionStorage();
+    final resolvedApi =
+        apiService ?? ApiService(sessionStorage: resolvedSession);
+    return AuthProvider._internal(
+      apiService: resolvedApi,
+      sessionStorage: resolvedSession,
+    );
+  }
+
+  AuthProvider._internal({
+    required ApiService apiService,
+    required SecureSessionStorage sessionStorage,
+  })  : _apiService = apiService,
+        _sessionStorage = sessionStorage;
 
   AppUser? get currentUser => _currentUser;
   bool get isAuthenticated => _currentUser != null;

@@ -4,17 +4,22 @@ import 'package:flutter/foundation.dart';
 import 'package:ficha_pet/models/pet.dart';
 import 'package:ficha_pet/models/user.dart';
 import 'package:ficha_pet/services/api_service.dart';
+import 'package:ficha_pet/services/media_storage_service.dart';
 import 'package:ficha_pet/services/notification_service.dart';
 import 'package:ficha_pet/services/qr_service.dart';
 import 'package:ficha_pet/services/storage_service.dart';
+import 'package:ficha_pet/utils/app_config.dart';
 import 'package:ficha_pet/utils/date_utils.dart';
 
 class PetProvider with ChangeNotifier {
   final StorageService _storageService;
+  final MediaStorageService _mediaStorage;
   final NotificationService _notificationService;
   final ApiService _apiService;
+  VoidCallback? _onUnauthorized;
 
-  List<Pet> _allPets = [];
+  List<Pet> _pets = [];
+  SyncState _syncState = SyncState();
   String _activeUserId = '';
   bool _isActiveUserVet = false;
   int _advanceDays = 14;
@@ -26,30 +31,30 @@ class PetProvider with ChangeNotifier {
 
   PetProvider({
     StorageService? storageService,
+    MediaStorageService? mediaStorage,
     NotificationService? notificationService,
     ApiService? apiService,
-  })  : _storageService = storageService ?? StorageService(),
+    VoidCallback? onUnauthorized,
+  })  : _mediaStorage = mediaStorage ?? MediaStorageService(),
+        _storageService =
+            storageService ?? StorageService(mediaStorage: mediaStorage),
         _notificationService = notificationService ?? NotificationService(),
-        _apiService = apiService ?? ApiService();
+        _apiService = apiService ?? ApiService(),
+        _onUnauthorized = onUnauthorized;
 
-  /// Mascotas del usuario autenticado (propias o vinculadas como paciente veterinario).
-  List<Pet> get pets => List.unmodifiable(
-        _allPets.where((p) =>
-            p.ownerId == _activeUserId ||
-            (_activeUserId.isNotEmpty && p.linkedVetIds.contains(_activeUserId))),
-      );
+  void setOnUnauthorized(VoidCallback? callback) {
+    _onUnauthorized = callback;
+  }
 
+  List<Pet> get pets => List.unmodifiable(_pets);
   bool get isLoading => _isLoading;
   String get activeUserId => _activeUserId;
   bool get isActiveUserVet => _isActiveUserVet;
   int get advanceDays => _advanceDays;
   bool get pushEnabled => _pushEnabled;
-
-  /// Mascotas disponibles en el dispositivo para prueba rápida de escaneo QR en rol Veterinario.
-  List<Pet> get unlinkedPetsInDevice => List.unmodifiable(
-        _allPets.where((p) =>
-            p.ownerId != _activeUserId && !p.linkedVetIds.contains(_activeUserId)),
-      );
+  MediaStorageService get mediaStorage => _mediaStorage;
+  int get pendingSyncCount =>
+      _syncState.dirtyPetIds.length + _syncState.deletedPetIds.length;
 
   List<PushNotificationItem> get pushInbox => List.unmodifiable(_pushInbox);
   List<PushNotificationItem> get latestTriggered =>
@@ -58,7 +63,7 @@ class PetProvider with ChangeNotifier {
 
   List<PushNotificationItem> get schedulePreview =>
       _notificationService.buildSchedulePreview(
-        pets: pets,
+        pets: _pets,
         advanceDays: _advanceDays,
       );
 
@@ -66,8 +71,6 @@ class PetProvider with ChangeNotifier {
     _latestTriggered = [];
   }
 
-  /// Vincula el provider con el usuario autenticado y carga sus mascotas
-  /// y notificaciones push.
   Future<void> setActiveUser(AppUser? user) async {
     final newId = user?.id ?? '';
     final newIsVet = user?.isVet ?? false;
@@ -75,14 +78,26 @@ class PetProvider with ChangeNotifier {
     final newPush = user?.pushEnabled ?? true;
 
     final userChanged = _activeUserId != newId || _isActiveUserVet != newIsVet;
+    final notifPrefsChanged =
+        _advanceDays != newAdvance || _pushEnabled != newPush;
+
     _activeUserId = newId;
     _isActiveUserVet = newIsVet;
     _advanceDays = newAdvance;
     _pushEnabled = newPush;
 
+    if (newId.isEmpty) {
+      _pets = [];
+      _syncState = SyncState();
+      _pushInbox = [];
+      _latestTriggered = [];
+      notifyListeners();
+      return;
+    }
+
     if (userChanged) {
       await loadPets();
-    } else {
+    } else if (notifPrefsChanged) {
       await _refreshNotifications();
       notifyListeners();
     }
@@ -90,7 +105,7 @@ class PetProvider with ChangeNotifier {
 
   Pet? getPetById(int? id) {
     if (id == null) return null;
-    for (final pet in pets) {
+    for (final pet in _pets) {
       if (pet.id == id) return pet;
     }
     return null;
@@ -101,42 +116,31 @@ class PetProvider with ChangeNotifier {
     notifyListeners();
 
     try {
-      _allPets = await _storageService.loadPets();
+      final uid = _storageUserKey();
+      _pets = await _storageService.loadPets(uid);
+      _syncState = await _storageService.loadSyncState(uid);
+
       var changed = false;
-      var nextId = DateTime.now().millisecondsSinceEpoch;
-      for (final pet in _allPets) {
+      for (final pet in _pets) {
         if (pet.id == null) {
-          pet.id = nextId++;
+          pet.id = Pet.generateSecureId();
           changed = true;
         }
-        // Si había mascotas previas sin ownerId y el usuario activo es dueño,
-        // se adoptan automáticamente en su cuenta.
-        if (pet.ownerId.isEmpty &&
-            _activeUserId.isNotEmpty &&
-            !_isActiveUserVet) {
+        if (pet.ownerId.isEmpty && _activeUserId.isNotEmpty && !_isActiveUserVet) {
           pet.ownerId = _activeUserId;
+          _syncState.dirtyPetIds.add(pet.id!);
           changed = true;
         }
       }
+      if (changed) {
+        await _storageService.savePets(uid, _pets);
+        await _storageService.saveSyncState(uid, _syncState);
+      }
 
-      // Intentar sincronizar desde el servidor remoto (bidireccional dueño <-> vet)
       if (_activeUserId.isNotEmpty) {
-        final remoteRes = await _apiService.fetchPetsRemote();
-        final remotePets = remoteRes.data;
-        if (remoteRes.isOk && remotePets != null && remotePets.isNotEmpty) {
-          for (final remote in remotePets) {
-            final idx = _allPets.indexWhere((p) => p.id == remote.id);
-            if (idx == -1) {
-              _allPets.add(remote);
-            } else {
-              _allPets[idx] = remote;
-            }
-          }
-          changed = true;
-        }
+        await _runDeltaSyncInternal();
       }
 
-      if (changed) await _storageService.savePets(_allPets);
       await _refreshNotifications();
     } catch (e) {
       debugPrint('Error loading pets: $e');
@@ -146,11 +150,167 @@ class PetProvider with ChangeNotifier {
     }
   }
 
+  Future<void> syncNow() async {
+    if (_activeUserId.isEmpty) return;
+    await _runDeltaSyncInternal();
+    await _refreshNotifications();
+    notifyListeners();
+  }
+
+  Future<void> _runDeltaSyncInternal() async {
+    final uid = _storageUserKey();
+    var syncChanged = false;
+    var petsChanged = false;
+
+    // 1. Subir mascotas modificadas o creadas localmente
+    final dirtyIds = _syncState.dirtyPetIds.toList();
+    for (final id in dirtyIds) {
+      final pet = getPetById(id);
+      if (pet == null) {
+        _syncState.dirtyPetIds.remove(id);
+        syncChanged = true;
+        continue;
+      }
+
+      final payloadPet = await _preparePetForRemote(pet);
+      final res = await _apiService.upsertPetRemote(payloadPet);
+      if (res.isOk && res.data != null) {
+        final idx = _pets.indexWhere((p) => p.id == id);
+        if (idx != -1) {
+          _pets[idx] = res.data!;
+          petsChanged = true;
+        }
+        _syncState.dirtyPetIds.remove(id);
+        syncChanged = true;
+      } else if (res.error == ApiErrorKind.unauthorized) {
+        _onUnauthorized?.call();
+        if (syncChanged) await _storageService.saveSyncState(uid, _syncState);
+        return;
+      } else if (res.error == ApiErrorKind.forbidden ||
+          res.error == ApiErrorKind.conflict) {
+        // Acceso revocado para veterinario o mascota tombstoned
+        _pets.removeWhere((p) => p.id == id);
+        _syncState.dirtyPetIds.remove(id);
+        petsChanged = true;
+        syncChanged = true;
+      } else if (res.isNetworkError) {
+        if (syncChanged) await _storageService.saveSyncState(uid, _syncState);
+        return;
+      }
+    }
+
+    // 2. Enviar borrados y traer deltas desde el servidor
+    final deletedList = _syncState.deletedPetIds.toList();
+    final deltaRes = await _apiService.syncDeltaRemote(
+      deletedIds: deletedList,
+      since: _syncState.lastSyncAt.isEmpty ? null : _syncState.lastSyncAt,
+    );
+
+    if (deltaRes.error == ApiErrorKind.unauthorized) {
+      _onUnauthorized?.call();
+      if (petsChanged) await _storageService.savePets(uid, _pets);
+      if (syncChanged) await _storageService.saveSyncState(uid, _syncState);
+      return;
+    }
+
+    if (deltaRes.isOk && deltaRes.data != null) {
+      final payload = deltaRes.data!;
+      _syncState.deletedPetIds.clear();
+
+      for (final delId in payload.deletedIds) {
+        final before = _pets.length;
+        _pets.removeWhere((p) => p.id == delId && !_syncState.dirtyPetIds.contains(delId));
+        if (_pets.length != before) petsChanged = true;
+      }
+
+      if (payload.activePetIds != null) {
+        final activeSet = payload.activePetIds!.toSet();
+        final before = _pets.length;
+        _pets.removeWhere(
+          (p) =>
+              p.id != null &&
+              !activeSet.contains(p.id!) &&
+              !_syncState.dirtyPetIds.contains(p.id!),
+        );
+        if (_pets.length != before) petsChanged = true;
+      }
+
+      for (final remotePet in payload.pets) {
+        if (remotePet.id != null &&
+            _syncState.dirtyPetIds.contains(remotePet.id!)) {
+          continue;
+        }
+        final idx = _pets.indexWhere((p) => p.id == remotePet.id);
+        if (idx == -1) {
+          _pets.add(remotePet);
+        } else {
+          _pets[idx] = remotePet;
+        }
+        petsChanged = true;
+      }
+
+      final nextSync = SyncState(
+        dirtyPetIds: _syncState.dirtyPetIds,
+        deletedPetIds: _syncState.deletedPetIds,
+        lastSyncAt: payload.serverTime.isNotEmpty
+            ? payload.serverTime
+            : DateTime.now().toUtc().toIso8601String(),
+      );
+      _syncState = nextSync;
+      syncChanged = true;
+    }
+
+    if (petsChanged) {
+      await _storageService.savePets(uid, _pets);
+      _pets = await _storageService.loadPets(uid);
+    }
+    if (syncChanged) {
+      await _storageService.saveSyncState(uid, _syncState);
+    }
+  }
+
+  Future<Pet> _preparePetForRemote(Pet pet) async {
+    final petImg = pet.files.petImageLocalPath.isNotEmpty
+        ? await _mediaStorage.toDataUri(pet.files.petImageLocalPath)
+        : pet.files.petImage;
+    final cardImg = pet.files.vaccineCardLocalPath.isNotEmpty
+        ? await _mediaStorage.toDataUri(pet.files.vaccineCardLocalPath)
+        : pet.files.vaccineCard;
+
+    final exams = <ExamFile>[];
+    for (final ex in pet.files.exams) {
+      final data = ex.localPath.isNotEmpty
+          ? await _mediaStorage.toDataUri(ex.localPath)
+          : ex.data;
+      exams.add(
+        ExamFile(
+          id: ex.id,
+          name: ex.name,
+          type: ex.type,
+          data: data,
+          localPath: ex.localPath,
+        ),
+      );
+    }
+
+    return pet.copyWith(
+      files: PetFiles(
+        petImage: petImg,
+        petImageLocalPath: pet.files.petImageLocalPath,
+        vaccineCard: cardImg,
+        vaccineCardLocalPath: pet.files.vaccineCardLocalPath,
+        exams: exams,
+      ),
+    );
+  }
+
+  String _storageUserKey() => _activeUserId.isEmpty ? 'default' : _activeUserId;
+
   Future<void> _refreshNotifications({bool forceDispatchAll = false}) async {
-    final userKey = _activeUserId.isEmpty ? 'default' : _activeUserId;
+    final userKey = _storageUserKey();
     final triggered = await _notificationService.evaluateAndDispatch(
       userId: userKey,
-      pets: pets,
+      pets: _pets,
       advanceDays: _advanceDays,
       pushEnabled: _pushEnabled,
       forceDispatchAll: forceDispatchAll,
@@ -161,8 +321,6 @@ class PetProvider with ChangeNotifier {
     _pushInbox = await _notificationService.loadInbox(userKey);
   }
 
-  /// Dispara manualmente una verificación y envío de notificaciones push
-  /// (útil para probar alertas anticipadas y vencidas cada 2 días).
   Future<int> triggerPushCheckNow() async {
     await _notificationService.requestPermission();
     await _refreshNotifications(forceDispatchAll: true);
@@ -171,154 +329,258 @@ class PetProvider with ChangeNotifier {
   }
 
   Future<void> markAllNotificationsRead() async {
-    final userKey = _activeUserId.isEmpty ? 'default' : _activeUserId;
+    final userKey = _storageUserKey();
     await _notificationService.markAllAsRead(userKey);
     _pushInbox = await _notificationService.loadInbox(userKey);
     notifyListeners();
   }
 
   Future<void> clearNotifications() async {
-    final userKey = _activeUserId.isEmpty ? 'default' : _activeUserId;
+    final userKey = _storageUserKey();
     await _notificationService.clearInbox(userKey);
     _pushInbox = [];
     notifyListeners();
   }
 
   Future<void> addPet(Pet pet) async {
-    pet.id = DateTime.now().millisecondsSinceEpoch;
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    pet.id = Pet.generateSecureId();
     pet.ownerId = _activeUserId;
+    pet.ownerUpdatedAt = nowIso;
+    pet.clinicalUpdatedAt = nowIso;
+    pet.updatedAt = nowIso;
     _recordWeight(pet, null);
-    final previous = List<Pet>.from(_allPets);
-    _allPets.add(pet);
-    await _persist(previous);
+
+    _pets.add(pet);
+    _syncState.dirtyPetIds.add(pet.id!);
+    await _saveLocalAndTrySync(petToSync: pet);
   }
 
-  /// Vincula una mascota al perfil del veterinario escaneando su QR clínico
-  /// o ingresando su código `FP-XXXXXX`. Sincronización bidireccional activa.
   Future<Pet> linkPetByQR(String qrData) async {
     if (_activeUserId.isEmpty) {
       throw StateError('Debes iniciar sesión como veterinario');
     }
     final parsed = QRService.parseQRPayload(qrData);
-    if (parsed == null) {
+    if (parsed == null || parsed.shareCode.isEmpty) {
       throw StateError('Código QR o código clínico no válido');
     }
 
-    // 1. Intentar vincular directamente contra el servidor remoto
     final remoteRes = await _apiService.linkPetForVetRemote(
       petId: parsed.petId,
       shareCode: parsed.shareCode,
     );
-    final remoteLinked = remoteRes.data;
-
-    if (remoteLinked != null) {
-      final idx = _allPets.indexWhere((p) => p.id == remoteLinked.id);
-      if (idx == -1) {
-        _allPets.add(remoteLinked);
-      } else {
-        _allPets[idx] = remoteLinked;
+    if (!remoteRes.isOk || remoteRes.data == null) {
+      if (remoteRes.isNetworkError) {
+        throw StateError(
+          'Necesitas conexión con el servidor para vincular una mascota por QR.',
+        );
       }
-      await _storageService.savePets(_allPets);
-      await _refreshNotifications();
-      notifyListeners();
-      return remoteLinked;
-    }
-
-    // 2. Búsqueda y vinculación local (si el servidor no está disponible)
-    final localIdx = _allPets.indexWhere((p) {
-      if (parsed.petId != null && p.id == parsed.petId) return true;
-      if (parsed.shareCode.isNotEmpty && p.shareCode == parsed.shareCode) {
-        return true;
+      if (remoteRes.error == ApiErrorKind.unauthorized) {
+        _onUnauthorized?.call();
       }
-      return false;
-    });
-
-    if (localIdx == -1) {
       throw StateError(
-          'No encontramos ninguna mascota con ese código QR (${parsed.shareCode.isNotEmpty ? parsed.shareCode : parsed.petId})');
+        remoteRes.message ?? 'No se encontró ninguna mascota con ese código QR',
+      );
     }
 
-    final existing = _allPets[localIdx];
-    final vets = List<String>.from(existing.linkedVetIds);
-    if (!vets.contains(_activeUserId)) {
-      vets.add(_activeUserId);
+    final remoteLinked = remoteRes.data!;
+    final idx = _pets.indexWhere((p) => p.id == remoteLinked.id);
+    if (idx == -1) {
+      _pets.add(remoteLinked);
+    } else {
+      _pets[idx] = remoteLinked;
     }
-    final updated = existing.copyWith(linkedVetIds: vets);
-    _allPets[localIdx] = updated;
-    await _storageService.savePets(_allPets);
+
+    final uid = _storageUserKey();
+    await _storageService.savePets(uid, _pets);
+    _pets = await _storageService.loadPets(uid);
     await _refreshNotifications();
     notifyListeners();
-    return updated;
+    return getPetById(remoteLinked.id) ?? remoteLinked;
   }
 
-  /// Desvincula un paciente de la lista del veterinario sin borrar la mascota del dueño.
   Future<void> unlinkVetPatient(int petId) async {
-    final idx = _allPets.indexWhere((p) => p.id == petId);
+    final uid = _storageUserKey();
+    _pets.removeWhere((p) => p.id == petId);
+    _syncState.dirtyPetIds.remove(petId);
+    await _storageService.savePets(uid, _pets);
+    await _storageService.saveSyncState(uid, _syncState);
+
+    if (_activeUserId.isNotEmpty) {
+      final res = await _apiService.deletePetRemote(petId);
+      if (res.error == ApiErrorKind.unauthorized) {
+        _onUnauthorized?.call();
+      }
+    }
+
+    await _refreshNotifications();
+    notifyListeners();
+  }
+
+  Future<void> revokeVet(int petId, String vetId) async {
+    final idx = _pets.indexWhere((p) => p.id == petId);
     if (idx == -1) return;
-    final existing = _allPets[idx];
-    final vets = List<String>.from(existing.linkedVetIds)
-      ..remove(_activeUserId);
-    final updated = existing.copyWith(linkedVetIds: vets);
-    final previous = List<Pet>.from(_allPets);
-    _allPets[idx] = updated;
-    await _persist(previous, updatedPet: updated);
+
+    final res = await _apiService.revokeVetRemote(petId: petId, vetId: vetId);
+    if (!res.isOk) {
+      if (res.error == ApiErrorKind.unauthorized) {
+        _onUnauthorized?.call();
+      }
+      throw StateError(
+        res.message ?? 'No se pudo revocar al veterinario (requiere conexión)',
+      );
+    }
+
+    final existing = _pets[idx];
+    final nextVets = List<String>.from(existing.linkedVetIds)..remove(vetId);
+    _pets[idx] = existing.copyWith(linkedVetIds: nextVets);
+    await _storageService.savePets(_storageUserKey(), _pets);
+    notifyListeners();
+  }
+
+  Future<String> regenerateShareCode(int petId) async {
+    final idx = _pets.indexWhere((p) => p.id == petId);
+    if (idx == -1) {
+      throw StateError('Mascota no encontrada');
+    }
+    final newCode = Pet.generateShareCode();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final updated = _pets[idx].copyWith(
+      shareCode: newCode,
+      ownerUpdatedAt: nowIso,
+      updatedAt: nowIso,
+    );
+    await updatePet(updated);
+    return newCode;
   }
 
   Future<void> updatePet(Pet pet) async {
-    final index = _allPets.indexWhere((p) => p.id == pet.id);
+    final index = _pets.indexWhere((p) => p.id == pet.id);
     if (index == -1) {
       throw StateError('Mascota no encontrada');
     }
-    final existing = _allPets[index];
-    // Preservar siempre el dueño original y los veterinarios vinculados
-    // para que las actualizaciones del veterinario se reflejen en el dueño y viceversa.
-    pet.ownerId = existing.ownerId.isNotEmpty ? existing.ownerId : _activeUserId;
-    pet.linkedVetIds = List<String>.from(
-      {...existing.linkedVetIds, ...pet.linkedVetIds},
-    );
-    _recordWeight(pet, existing);
-    final previous = List<Pet>.from(_allPets);
-    _allPets[index] = pet;
-    await _persist(previous, updatedPet: pet);
+    final existing = _pets[index];
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final isLinkedVet = _isActiveUserVet && existing.ownerId != _activeUserId;
+
+    final Pet effective;
+    if (isLinkedVet) {
+      // Bloquea cambios en campos exclusivos del dueño si es un veterinario vinculado
+      effective = existing.copyWith(
+        weight: pet.weight,
+        lastVaccineDate: pet.lastVaccineDate,
+        nextVaccineDate: pet.nextVaccineDate,
+        vaccineType: pet.vaccineType,
+        lastDewormingDate: pet.lastDewormingDate,
+        nextDewormingDate: pet.nextDewormingDate,
+        dewormingProduct: pet.dewormingProduct,
+        medicalHistory: pet.medicalHistory,
+        weightHistory: pet.weightHistory,
+        files: existing.files.copyWith(
+          vaccineCard: pet.files.vaccineCard,
+          vaccineCardLocalPath: pet.files.vaccineCardLocalPath,
+          exams: pet.files.exams,
+        ),
+        clinicalUpdatedAt: nowIso,
+        updatedAt: nowIso,
+      );
+    } else {
+      effective = pet.copyWith(
+        ownerId: existing.ownerId.isNotEmpty ? existing.ownerId : _activeUserId,
+        linkedVetIds: List<String>.from(
+          {...existing.linkedVetIds, ...pet.linkedVetIds},
+        ),
+        ownerUpdatedAt: nowIso,
+        clinicalUpdatedAt: nowIso,
+        updatedAt: nowIso,
+      );
+    }
+
+    _recordWeight(effective, existing);
+    _pets[index] = effective;
+    if (effective.id != null) {
+      _syncState.dirtyPetIds.add(effective.id!);
+    }
+    await _saveLocalAndTrySync(petToSync: effective);
   }
 
   Future<void> deletePet(int id) async {
-    final idx = _allPets.indexWhere((p) => p.id == id);
+    final idx = _pets.indexWhere((p) => p.id == id);
     if (idx == -1) return;
-    // Si es un veterinario y no es el dueño, sólo desvincula el paciente
-    if (_isActiveUserVet && _allPets[idx].ownerId != _activeUserId) {
+
+    if (_isActiveUserVet && _pets[idx].ownerId != _activeUserId) {
       await unlinkVetPatient(id);
       return;
     }
-    final previous = List<Pet>.from(_allPets);
-    _allPets.removeWhere((p) => p.id == id && p.ownerId == _activeUserId);
-    await _persist(previous);
+
+    _pets.removeWhere((p) => p.id == id);
+    _syncState.dirtyPetIds.remove(id);
+    _syncState.deletedPetIds.add(id);
+
+    final uid = _storageUserKey();
+    await _storageService.savePets(uid, _pets);
+    await _storageService.saveSyncState(uid, _syncState);
+
+    if (_activeUserId.isNotEmpty) {
+      final res = await _apiService.deletePetRemote(id);
+      if (res.isOk || res.error == ApiErrorKind.notFound) {
+        _syncState.deletedPetIds.remove(id);
+        await _storageService.saveSyncState(uid, _syncState);
+      } else if (res.error == ApiErrorKind.unauthorized) {
+        _onUnauthorized?.call();
+      }
+    }
+
+    await _refreshNotifications();
+    notifyListeners();
   }
 
-  /// Guarda localmente, sincroniza con el servidor y actualiza notificaciones.
-  Future<void> _persist(List<Pet> previous, {Pet? updatedPet}) async {
-    try {
-      await _storageService.savePets(_allPets);
-      if (_activeUserId.isNotEmpty) {
-        if (updatedPet != null) {
-          await _apiService.upsertPetRemote(updatedPet);
-        } else {
-          for (final p in pets) {
-            await _apiService.upsertPetRemote(p);
-          }
+  Future<void> _saveLocalAndTrySync({Pet? petToSync}) async {
+    final uid = _storageUserKey();
+    await _storageService.savePets(uid, _pets);
+    await _storageService.saveSyncState(uid, _syncState);
+    _pets = await _storageService.loadPets(uid);
+
+    if (_activeUserId.isNotEmpty && petToSync != null && petToSync.id != null) {
+      final payload = await _preparePetForRemote(
+        getPetById(petToSync.id) ?? petToSync,
+      );
+      final res = await _apiService.upsertPetRemote(payload);
+      if (res.isOk && res.data != null) {
+        final idx = _pets.indexWhere((p) => p.id == petToSync.id);
+        if (idx != -1) {
+          _pets[idx] = res.data!;
+          await _storageService.savePets(uid, _pets);
+          _pets = await _storageService.loadPets(uid);
         }
+        _syncState.dirtyPetIds.remove(petToSync.id);
+        await _storageService.saveSyncState(uid, _syncState);
+      } else if (res.error == ApiErrorKind.unauthorized) {
+        _onUnauthorized?.call();
+      } else if (res.error == ApiErrorKind.forbidden) {
+        _pets.removeWhere((p) => p.id == petToSync.id);
+        _syncState.dirtyPetIds.remove(petToSync.id);
+        await _storageService.savePets(uid, _pets);
+        await _storageService.saveSyncState(uid, _syncState);
       }
-      await _refreshNotifications();
+    }
+
+    await _refreshNotifications();
+    notifyListeners();
+  }
+
+  Future<void> deleteAllDataForUser(String userId) async {
+    await _storageService.deleteUserData(userId);
+    await _notificationService.clearInbox(userId);
+    if (_activeUserId == userId) {
+      _pets = [];
+      _syncState = SyncState();
+      _pushInbox = [];
+      _latestTriggered = [];
       notifyListeners();
-    } catch (e) {
-      debugPrint('Error saving pets: $e');
-      _allPets = previous;
-      notifyListeners();
-      rethrow;
     }
   }
 
-  /// Registra el peso en el historial cuando es nuevo o cambió.
   void _recordWeight(Pet pet, Pet? previous) {
     final weight = double.tryParse(pet.weight.replaceAll(',', '.'));
     if (weight == null || weight <= 0) return;
@@ -336,8 +598,6 @@ class PetProvider with ChangeNotifier {
     pet.weightHistory = history;
   }
 
-  /// Recordatorios de vacunas/desparasitaciones vencidas o dentro de la
-  /// ventana de anticipación (mínimo 30 días).
   List<Reminder> getReminders() {
     final reminders = <Reminder>[];
     final now = DateTime.now();
@@ -355,7 +615,7 @@ class PetProvider with ChangeNotifier {
       }
     }
 
-    for (final pet in pets) {
+    for (final pet in _pets) {
       check(pet, pet.nextVaccineDate, 'Vacuna');
       check(pet, pet.nextDewormingDate, 'Desparasitación');
     }
@@ -364,15 +624,22 @@ class PetProvider with ChangeNotifier {
     return reminders;
   }
 
-  /// Exporta las mascotas del usuario actual en formato JSON.
+  Future<String> exportBackupJsonAsync() async {
+    final exported = <Map<String, dynamic>>[];
+    for (final pet in _pets) {
+      final prepared = await _preparePetForRemote(pet);
+      exported.add(prepared.toJson(includeLocalPaths: false));
+    }
+    return const JsonEncoder.withIndent('  ').convert({'allPets': exported});
+  }
+
   String exportBackupJson() {
     final data = {
-      'allPets': pets.map((p) => p.toJson()).toList(),
+      'allPets': _pets.map((p) => p.toJson(includeLocalPaths: false)).toList(),
     };
     return const JsonEncoder.withIndent('  ').convert(data);
   }
 
-  /// Importa mascotas desde un JSON y las asocia al usuario actual.
   Future<int> importBackupJson(String rawJson) async {
     final decoded = json.decode(rawJson);
     final List<dynamic> list;
@@ -390,27 +657,31 @@ class PetProvider with ChangeNotifier {
         .toList();
     if (imported.isEmpty) return 0;
 
-    final previous = List<Pet>.from(_allPets);
-    var nextId = DateTime.now().millisecondsSinceEpoch;
+    final nowIso = DateTime.now().toUtc().toIso8601String();
     for (final pet in imported) {
       pet.ownerId = _activeUserId;
-      final exists = pet.id != null && _allPets.any((p) => p.id == pet.id);
+      final exists = pet.id != null && _pets.any((p) => p.id == pet.id);
       if (pet.id == null || exists) {
-        pet.id = nextId++;
+        pet.id = Pet.generateSecureId();
       }
-      _allPets.add(pet);
+      pet.ownerUpdatedAt = nowIso;
+      pet.clinicalUpdatedAt = nowIso;
+      pet.updatedAt = nowIso;
+      _pets.add(pet);
+      _syncState.dirtyPetIds.add(pet.id!);
     }
-    await _persist(previous);
+
+    await _saveLocalAndTrySync();
     return imported.length;
   }
 
-  /// Crea la mascota de demostración "Rocky" con una vacuna vencida (para ver
-  /// el ciclo de notificación push cada 2 días) y una desparasitación próxima
-  /// (con anticipación).
   Future<void> addSamplePet() async {
+    if (!AppConfig.devMode) {
+      throw StateError('Mascota de ejemplo disponible solo en desarrollo');
+    }
     final now = DateTime.now();
     final sample = Pet(
-      id: now.millisecondsSinceEpoch,
+      id: Pet.generateSecureId(),
       ownerId: _activeUserId,
       name: 'Rocky',
       type: 'dog',
@@ -459,10 +730,13 @@ class PetProvider with ChangeNotifier {
         phone: '+56 9 5551 2345',
         address: 'Av. Principal 123',
       ),
+      ownerUpdatedAt: now.toUtc().toIso8601String(),
+      clinicalUpdatedAt: now.toUtc().toIso8601String(),
+      updatedAt: now.toUtc().toIso8601String(),
     );
-    final previous = List<Pet>.from(_allPets);
-    _allPets.add(sample);
-    await _persist(previous);
+    _pets.add(sample);
+    _syncState.dirtyPetIds.add(sample.id!);
+    await _saveLocalAndTrySync(petToSync: sample);
   }
 }
 
@@ -477,7 +751,6 @@ class Reminder {
     required this.date,
   });
 
-  /// Días restantes (negativo si está vencido).
   int get daysLeft {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
@@ -486,7 +759,6 @@ class Reminder {
 
   bool get isOverdue => daysLeft < 0;
 
-  /// Describe la cadencia de notificaciones push para este recordatorio.
   String get pushCadenceBadge {
     if (isOverdue) {
       return 'Push cada 2 días (Vencida)';

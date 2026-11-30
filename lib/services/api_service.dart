@@ -53,11 +53,13 @@ class AuthPayload {
 class DeltaSyncPayload {
   final List<Pet> pets;
   final List<int> deletedIds;
+  final List<int>? activePetIds;
   final String serverTime;
 
   const DeltaSyncPayload({
     required this.pets,
     required this.deletedIds,
+    this.activePetIds,
     required this.serverTime,
   });
 }
@@ -326,9 +328,14 @@ class ApiService {
         final deleted = (map['deletedIds'] as List<dynamic>? ?? [])
             .map((e) => (e as num).toInt())
             .toList();
+        final activeRaw = map['activePetIds'];
+        final activeIds = activeRaw is List<dynamic>
+            ? activeRaw.map((e) => (e as num).toInt()).toList()
+            : null;
         return DeltaSyncPayload(
           pets: petsList,
           deletedIds: deleted,
+          activePetIds: activeIds,
           serverTime: map['serverTime']?.toString() ?? '',
         );
       },

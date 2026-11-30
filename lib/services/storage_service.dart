@@ -1,39 +1,216 @@
 import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ficha_pet/models/pet.dart';
+import 'package:ficha_pet/services/media_storage_service.dart';
+
+class SyncState {
+  final Set<int> dirtyPetIds;
+  final Set<int> deletedPetIds;
+  final String lastSyncAt;
+
+  SyncState({
+    Set<int>? dirtyPetIds,
+    Set<int>? deletedPetIds,
+    this.lastSyncAt = '',
+  })  : dirtyPetIds = dirtyPetIds ?? <int>{},
+        deletedPetIds = deletedPetIds ?? <int>{};
+
+  factory SyncState.fromJson(Map<String, dynamic> json) {
+    return SyncState(
+      dirtyPetIds: (json['dirtyPetIds'] as List<dynamic>? ?? [])
+          .map((e) => (e as num).toInt())
+          .toSet(),
+      deletedPetIds: (json['deletedPetIds'] as List<dynamic>? ?? [])
+          .map((e) => (e as num).toInt())
+          .toSet(),
+      lastSyncAt: json['lastSyncAt']?.toString() ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'dirtyPetIds': dirtyPetIds.toList(),
+        'deletedPetIds': deletedPetIds.toList(),
+        'lastSyncAt': lastSyncAt,
+      };
+}
 
 class StorageService {
-  static const String _petsKey = 'allPetsData';
+  static const String _legacyPetsKey = 'allPetsData';
 
-  Future<List<Pet>> loadPets() async {
+  final Future<Directory> Function()? _baseDirProvider;
+  final MediaStorageService _mediaStorage;
+  Directory? _cachedFallbackDir;
+
+  StorageService({
+    Future<Directory> Function()? baseDirProvider,
+    MediaStorageService? mediaStorage,
+  })  : _baseDirProvider = baseDirProvider,
+        _mediaStorage = mediaStorage ??
+            MediaStorageService(baseDirProvider: baseDirProvider);
+
+  Future<Directory> _resolveAppDir() async {
+    Directory base;
+    if (_baseDirProvider != null) {
+      base = await _baseDirProvider();
+    } else {
+      try {
+        base = await getApplicationSupportDirectory();
+      } on MissingPluginException {
+        _cachedFallbackDir ??=
+            Directory.systemTemp.createTempSync('ficha_pet_store_');
+        base = _cachedFallbackDir!;
+      }
+    }
+    final dir = Directory('${base.path}/ficha_pet');
+    if (!dir.existsSync()) {
+      dir.createSync(recursive: true);
+    }
+    return dir;
+  }
+
+  String _safeUserId(String userId) {
+    final clean = userId.trim();
+    if (clean.isEmpty) return 'guest';
+    return clean.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+  }
+
+  Future<File> _petsFile(String userId) async {
+    final dir = await _resolveAppDir();
+    return File('${dir.path}/pets_${_safeUserId(userId)}.json');
+  }
+
+  Future<File> _syncFile(String userId) async {
+    final dir = await _resolveAppDir();
+    return File('${dir.path}/sync_${_safeUserId(userId)}.json');
+  }
+
+  Future<void> _migrateLegacyIfNeeded(String userId) async {
+    if (userId.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final legacyRaw = prefs.getString(_legacyPetsKey);
+    if (legacyRaw == null || legacyRaw.isEmpty) return;
+
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final petsJson = prefs.getString(_petsKey);
+      final decoded = json.decode(legacyRaw) as Map<String, dynamic>;
+      final list = (decoded['allPets'] as List<dynamic>? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .map(Pet.fromJson)
+          .toList();
 
-      if (petsJson == null || petsJson.isEmpty) {
-        return [];
+      final userPets = list
+          .where((p) => p.ownerId == userId || p.linkedVetIds.contains(userId))
+          .toList();
+      final remaining = list
+          .where((p) => p.ownerId != userId && !p.linkedVetIds.contains(userId))
+          .toList();
+
+      if (userPets.isNotEmpty) {
+        for (final pet in userPets) {
+          await _materializePetMedia(userId, pet);
+        }
+        await savePets(userId, userPets);
       }
 
-      final Map<String, dynamic> data = json.decode(petsJson);
-      final List<dynamic> petsList = data['allPets'] ?? [];
+      if (remaining.isEmpty) {
+        await prefs.remove(_legacyPetsKey);
+      } else {
+        await prefs.setString(
+          _legacyPetsKey,
+          json.encode({'allPets': remaining.map((p) => p.toJson()).toList()}),
+        );
+      }
+    } catch (_) {}
+  }
 
-      return petsList.map((json) => Pet.fromJson(json)).toList();
-    } catch (e) {
+  Future<void> _materializePetMedia(String userId, Pet pet) async {
+    if (pet.files.petImageLocalPath.isEmpty &&
+        pet.files.petImage.startsWith('data:')) {
+      final local = await _mediaStorage.materializeFromDataUri(
+        userId: userId,
+        dataUri: pet.files.petImage,
+      );
+      if (local != null) {
+        pet.files.petImageLocalPath = local;
+        pet.files.petImage = '';
+      }
+    }
+    if (pet.files.vaccineCardLocalPath.isEmpty &&
+        pet.files.vaccineCard.startsWith('data:')) {
+      final local = await _mediaStorage.materializeFromDataUri(
+        userId: userId,
+        dataUri: pet.files.vaccineCard,
+      );
+      if (local != null) {
+        pet.files.vaccineCardLocalPath = local;
+        pet.files.vaccineCard = '';
+      }
+    }
+    for (final exam in pet.files.exams) {
+      if (exam.localPath.isEmpty && exam.data.startsWith('data:')) {
+        final local = await _mediaStorage.materializeFromDataUri(
+          userId: userId,
+          dataUri: exam.data,
+        );
+        if (local != null) {
+          exam.localPath = local;
+          exam.data = '';
+        }
+      }
+    }
+  }
+
+  Future<List<Pet>> loadPets(String userId) async {
+    try {
+      await _migrateLegacyIfNeeded(userId);
+      final file = await _petsFile(userId);
+      if (!file.existsSync()) return [];
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty) return [];
+      final map = json.decode(raw) as Map<String, dynamic>;
+      final list = map['allPets'] as List<dynamic>? ?? [];
+      return list.whereType<Map<String, dynamic>>().map(Pet.fromJson).toList();
+    } catch (_) {
       return [];
     }
   }
 
-  Future<void> savePets(List<Pet> pets) async {
+  Future<void> savePets(String userId, List<Pet> pets) async {
+    for (final pet in pets) {
+      await _materializePetMedia(userId, pet);
+    }
+    final file = await _petsFile(userId);
+    final payload = json.encode({
+      'allPets': pets.map((pet) => pet.toJson()).toList(),
+    });
+    await file.writeAsString(payload, flush: true);
+  }
+
+  Future<SyncState> loadSyncState(String userId) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final Map<String, dynamic> data = {
-        'allPets': pets.map((pet) => pet.toJson()).toList(),
-      };
-      final petsJson = json.encode(data);
-      await prefs.setString(_petsKey, petsJson);
-    } catch (e) {
-      rethrow;
+      final file = await _syncFile(userId);
+      if (!file.existsSync()) return SyncState();
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty) return SyncState();
+      return SyncState.fromJson(json.decode(raw) as Map<String, dynamic>);
+    } catch (_) {
+      return SyncState();
     }
   }
-}
 
+  Future<void> saveSyncState(String userId, SyncState state) async {
+    final file = await _syncFile(userId);
+    await file.writeAsString(json.encode(state.toJson()), flush: true);
+  }
+
+  Future<void> deleteUserData(String userId) async {
+    final pFile = await _petsFile(userId);
+    if (pFile.existsSync()) await pFile.delete();
+    final sFile = await _syncFile(userId);
+    if (sFile.existsSync()) await sFile.delete();
+    await _mediaStorage.deleteUserMedia(userId);
+  }
+}

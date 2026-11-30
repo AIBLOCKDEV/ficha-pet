@@ -17,6 +17,8 @@ class MediaStorageService {
   MediaStorageService({Future<Directory> Function()? baseDirProvider})
       : _baseDirProvider = baseDirProvider;
 
+  bool get _isFlutterTest => Platform.environment.containsKey('FLUTTER_TEST');
+
   Future<Directory> _resolveBaseDir() async {
     if (_baseDirProvider != null) {
       return _baseDirProvider();
@@ -79,7 +81,11 @@ class MediaStorageService {
     final fileName =
         '${DateTime.now().millisecondsSinceEpoch}_${_random.nextInt(1 << 30)}.jpg';
     final file = File('${dir.path}/$fileName');
-    await file.writeAsBytes(encoded, flush: true);
+    if (_isFlutterTest) {
+      file.writeAsBytesSync(encoded, flush: true);
+    } else {
+      await file.writeAsBytes(encoded, flush: true);
+    }
     return file.path;
   }
 
@@ -109,7 +115,8 @@ class MediaStorageService {
     if (pathOrDataUri.startsWith('data:')) return pathOrDataUri;
     final file = File(pathOrDataUri);
     if (!file.existsSync()) return '';
-    final bytes = await file.readAsBytes();
+    final bytes =
+        _isFlutterTest ? file.readAsBytesSync() : await file.readAsBytes();
     return 'data:image/jpeg;base64,${base64Encode(bytes)}';
   }
 
@@ -118,7 +125,11 @@ class MediaStorageService {
     final base = await _resolveBaseDir();
     final dir = Directory('${base.path}/ficha_pet/media/$safeUser');
     if (dir.existsSync()) {
-      await dir.delete(recursive: true);
+      if (_isFlutterTest) {
+        dir.deleteSync(recursive: true);
+      } else {
+        await dir.delete(recursive: true);
+      }
     }
   }
 }

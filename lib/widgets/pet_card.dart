@@ -36,6 +36,7 @@ class PetCard extends StatelessWidget {
                   color: scheme.primaryContainer.withValues(alpha: 0.65),
                   child: Base64Image(
                     source: pet.files.petImage,
+                    localPath: pet.files.petImageLocalPath,
                     placeholder: _buildPetIcon(scheme),
                   ),
                 ),

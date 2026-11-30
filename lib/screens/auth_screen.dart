@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:ficha_pet/providers/auth_provider.dart';
+import 'package:ficha_pet/screens/legal_privacy_screen.dart';
+import 'package:ficha_pet/utils/app_config.dart';
 
 class AuthScreen extends StatefulWidget {
-  const AuthScreen({super.key});
+  final bool? showDevControls;
+
+  const AuthScreen({super.key, this.showDevControls});
 
   @override
   State<AuthScreen> createState() => _AuthScreenState();
@@ -297,8 +301,8 @@ class _AuthScreenState extends State<AuthScreen> {
                                   ),
                                 ),
                                 validator: (v) {
-                                  if (v == null || v.trim().length < 4) {
-                                    return 'Mínimo 4 caracteres';
+                                  if (v == null || v.length < 8) {
+                                    return 'Mínimo 8 caracteres';
                                   }
                                   return null;
                                 },
@@ -321,25 +325,41 @@ class _AuthScreenState extends State<AuthScreen> {
                                     ? 'Entrar a mi cuenta'
                                     : 'Crear cuenta y entrar'),
                               ),
-                              const SizedBox(height: 12),
-
-                              FilledButton.tonalIcon(
-                                onPressed: auth.isBusy
-                                    ? null
-                                    : () => _enterDemo(asVet: false),
-                                icon: const Icon(Icons.pets_rounded),
-                                label: const Text(
-                                    'Acceso rápido · Dueño (Demo)'),
-                              ),
-                              const SizedBox(height: 8),
-                              OutlinedButton.icon(
-                                onPressed: auth.isBusy
-                                    ? null
-                                    : () => _enterDemo(asVet: true),
-                                icon: const Icon(
-                                    Icons.medical_services_rounded),
-                                label: const Text(
-                                    'Acceso rápido · Veterinario (Demo)'),
+                              if (widget.showDevControls ?? AppConfig.devMode) ...[
+                                const SizedBox(height: 12),
+                                FilledButton.tonalIcon(
+                                  onPressed: auth.isBusy
+                                      ? null
+                                      : () => _enterDemo(asVet: false),
+                                  icon: const Icon(Icons.pets_rounded),
+                                  label: const Text(
+                                      'Acceso rápido · Dueño (Demo)'),
+                                ),
+                                const SizedBox(height: 8),
+                                OutlinedButton.icon(
+                                  onPressed: auth.isBusy
+                                      ? null
+                                      : () => _enterDemo(asVet: true),
+                                  icon: const Icon(
+                                      Icons.medical_services_rounded),
+                                  label: const Text(
+                                      'Acceso rápido · Veterinario (Demo)'),
+                                ),
+                              ],
+                              const SizedBox(height: 10),
+                              TextButton.icon(
+                                onPressed: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) =>
+                                          const LegalPrivacyScreen(),
+                                    ),
+                                  );
+                                },
+                                icon: const Icon(Icons.privacy_tip_outlined,
+                                    size: 18),
+                                label: const Text('Política de Privacidad'),
                               ),
                             ],
                           ),

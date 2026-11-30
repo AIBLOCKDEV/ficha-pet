@@ -368,47 +368,72 @@ CONSULTA SOBRE "$input" PARA ${species.toUpperCase()}:
     );
   }
 
-  void _showInputModal(
+  Future<void> _showInputModal(
     BuildContext context, {
     required String title,
     required String hint,
     required String Function(String input) onSubmit,
-  }) {
-    final controller = TextEditingController();
-    showDialog(
+  }) async {
+    final text = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(title),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 480),
-          child: TextField(
-            controller: controller,
-            autofocus: true,
-            minLines: 2,
-            maxLines: 4,
-            decoration: InputDecoration(hintText: hint),
-          ),
+      builder: (_) => _CareInputDialog(title: title, hint: hint),
+    );
+    if (text == null || text.isEmpty || !context.mounted) return;
+    _showResultModal(
+      context,
+      title: title,
+      content: onSubmit(text),
+    );
+  }
+}
+
+class _CareInputDialog extends StatefulWidget {
+  final String title;
+  final String hint;
+
+  const _CareInputDialog({required this.title, required this.hint});
+
+  @override
+  State<_CareInputDialog> createState() => _CareInputDialogState();
+}
+
+class _CareInputDialogState extends State<_CareInputDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: TextField(
+          controller: _controller,
+          autofocus: true,
+          minLines: 2,
+          maxLines: 4,
+          decoration: InputDecoration(hintText: widget.hint),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final text = controller.text.trim();
-              if (text.isEmpty) return;
-              Navigator.pop(dialogContext);
-              _showResultModal(
-                context,
-                title: title,
-                content: onSubmit(text),
-              );
-            },
-            child: const Text('Consultar'),
-          ),
-        ],
       ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: () {
+            final text = _controller.text.trim();
+            if (text.isEmpty) return;
+            Navigator.pop(context, text);
+          },
+          child: const Text('Consultar'),
+        ),
+      ],
     );
   }
 }

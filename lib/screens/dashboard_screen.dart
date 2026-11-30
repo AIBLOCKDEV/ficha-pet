@@ -6,13 +6,17 @@ import 'package:ficha_pet/providers/pet_provider.dart';
 import 'package:ficha_pet/screens/edit_pet_screen.dart';
 import 'package:ficha_pet/screens/notifications_screen.dart';
 import 'package:ficha_pet/screens/profile_screen.dart';
+import 'package:ficha_pet/screens/qr_scanner_screen.dart';
 import 'package:ficha_pet/screens/view_pet_screen.dart';
+import 'package:ficha_pet/utils/app_config.dart';
 import 'package:ficha_pet/utils/app_theme.dart';
 import 'package:ficha_pet/widgets/pet_card.dart';
 import 'package:ficha_pet/widgets/reminder_card.dart';
 
 class DashboardScreen extends StatefulWidget {
-  const DashboardScreen({super.key});
+  final bool? showDevControls;
+
+  const DashboardScreen({super.key, this.showDevControls});
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -21,6 +25,8 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> {
   String _query = '';
   int _selectedTab = 0;
+
+  bool get _isDev => widget.showDevControls ?? AppConfig.devMode;
 
   void _openPet(int? id) {
     if (id == null) return;
@@ -37,6 +43,36 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  Future<void> _showReauthDialog(
+      BuildContext context, AuthProvider auth, PetProvider pets) async {
+    final password = await showDialog<String>(
+      context: context,
+      builder: (_) => const _ReauthDialog(),
+    );
+    if (password == null || password.isEmpty || !context.mounted) return;
+    try {
+      await auth.reauthenticate(password);
+      await pets.syncNow();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text('Sesión renovada y cambios sincronizados'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(e.toString().replaceFirst('Bad state: ', '')),
+          ),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -48,7 +84,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
         final unreadCount = provider.unreadPushCount;
         final activeReminders = provider.getReminders();
 
-        // Mostrar banner in-app cuando se dispara una nueva notificación push
         if (provider.latestTriggered.isNotEmpty) {
           final latest = provider.latestTriggered.first;
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -177,7 +212,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ],
             ),
             actions: [
-              // Cambio rápido Modo Claro / Oscuro
               IconButton(
                 tooltip: Theme.of(context).brightness == Brightness.dark
                     ? 'Cambiar a modo claro'
@@ -195,7 +229,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   auth.updateProfile(themeMode: nextMode);
                 },
               ),
-              // Selector rápido de color Material You
               IconButton(
                 tooltip: 'Cambiar color Material You',
                 icon: const Icon(Icons.palette_rounded),
@@ -205,7 +238,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   auth.updateProfile(themeSeedIndex: nextIndex);
                 },
               ),
-              // Campana de notificaciones push con contador
               IconButton(
                 tooltip: 'Centro de Notificaciones Push',
                 onPressed: () => setState(() => _selectedTab = 1),
@@ -222,30 +254,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 tooltip: 'Opciones y respaldo',
                 icon: const Icon(Icons.more_vert_rounded),
                 onSelected: (value) => _handleMenuAction(context, value),
-                itemBuilder: (context) => const [
-                  PopupMenuItem(
-                    value: 'sample',
-                    child: ListTile(
-                      leading: Icon(Icons.auto_awesome_rounded),
-                      title: Text('Cargar mascota de ejemplo (Rocky)'),
+                itemBuilder: (context) => [
+                  if (_isDev)
+                    const PopupMenuItem(
+                      value: 'sample',
+                      child: ListTile(
+                        leading: Icon(Icons.auto_awesome_rounded),
+                        title: Text('Cargar mascota de ejemplo (Rocky)'),
+                      ),
                     ),
-                  ),
-                  PopupMenuItem(
+                  const PopupMenuItem(
                     value: 'export',
                     child: ListTile(
                       leading: Icon(Icons.download_rounded),
                       title: Text('Exportar respaldo JSON'),
                     ),
                   ),
-                  PopupMenuItem(
+                  const PopupMenuItem(
                     value: 'import',
                     child: ListTile(
                       leading: Icon(Icons.upload_rounded),
                       title: Text('Importar respaldo JSON'),
                     ),
                   ),
-                  PopupMenuDivider(),
-                  PopupMenuItem(
+                  const PopupMenuDivider(),
+                  const PopupMenuItem(
                     value: 'logout',
                     child: ListTile(
                       leading: Icon(Icons.logout_rounded),
@@ -256,19 +289,40 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
             ],
           ),
-          body: IndexedStack(
-            index: _selectedTab,
+          body: Column(
             children: [
-              _buildPetsTab(context, provider, scheme),
-              const NotificationsScreen(),
-              const ProfileScreen(),
+              if (auth.needsReauth)
+                MaterialBanner(
+                  backgroundColor: scheme.errorContainer,
+                  content: Text(
+                    'Sesión expirada en el servidor. Tus datos locales están a salvo; reautentica para sincronizar.',
+                    style: TextStyle(color: scheme.onErrorContainer),
+                  ),
+                  actions: [
+                    FilledButton(
+                      onPressed: () =>
+                          _showReauthDialog(context, auth, provider),
+                      child: const Text('Reautenticar'),
+                    ),
+                  ],
+                ),
+              Expanded(
+                child: IndexedStack(
+                  index: _selectedTab,
+                  children: [
+                    _buildPetsTab(context, provider, scheme),
+                    const NotificationsScreen(),
+                    ProfileScreen(showDevControls: widget.showDevControls),
+                  ],
+                ),
+              ),
             ],
           ),
           floatingActionButton: _selectedTab == 0
               ? (user?.isVet == true
                   ? FloatingActionButton.extended(
                       onPressed: () =>
-                          _showVetQRScannerDialog(context, provider),
+                          _openVetQRScanner(context, provider),
                       icon: const Icon(Icons.qr_code_scanner_rounded),
                       label: const Text('Escanear QR'),
                     )
@@ -379,7 +433,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 )),
             const SizedBox(height: 20),
           ],
-
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -465,7 +518,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           );
         }
       case 'export':
-        final jsonStr = provider.exportBackupJson();
+        final jsonStr = await provider.exportBackupJsonAsync();
         if (!context.mounted) return;
         showDialog(
           context: context,
@@ -500,35 +553,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         );
       case 'import':
-        final controller = TextEditingController();
         final rawJson = await showDialog<String>(
           context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: const Text('Importar respaldo JSON'),
-            content: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 500),
-              child: TextField(
-                controller: controller,
-                minLines: 5,
-                maxLines: 12,
-                decoration: const InputDecoration(
-                  hintText:
-                      'Pega aquí el contenido de Ficha Pet.json o tu respaldo...',
-                ),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('Cancelar'),
-              ),
-              FilledButton(
-                onPressed: () =>
-                    Navigator.pop(dialogContext, controller.text.trim()),
-                child: const Text('Importar'),
-              ),
-            ],
-          ),
+          builder: (_) => const _ImportJsonDialog(),
         );
         if (rawJson == null || rawJson.isEmpty || !context.mounted) return;
         try {
@@ -612,7 +639,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
           const SizedBox(height: 14),
           FilledButton.icon(
-            onPressed: () => _showVetQRScannerDialog(context, provider),
+            onPressed: () => _openVetQRScanner(context, provider),
             icon: const Icon(Icons.qr_code_scanner_rounded),
             label: const Text('Escanear QR / Ingresar Código'),
           ),
@@ -621,66 +648,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Future<void> _showVetQRScannerDialog(
+  Future<void> _openVetQRScanner(
     BuildContext context,
     PetProvider provider,
   ) async {
-    final controller = TextEditingController();
-    final scheme = Theme.of(context).colorScheme;
-
-    final scannedInput = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.qr_code_scanner_rounded),
-            SizedBox(width: 10),
-            Expanded(child: Text('Escanear QR Clínico')),
-          ],
-        ),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 460),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Ingresa el código clínico (ej. FP-AB12CD34) que aparece en la ficha del dueño:',
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: controller,
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Código clínico o texto QR',
-                    hintText: 'Ej.: FP-AB12CD34',
-                    prefixIcon: Icon(Icons.qr_code_2_rounded),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton.icon(
-            onPressed: () =>
-                Navigator.pop(dialogContext, controller.text.trim()),
-            icon: const Icon(Icons.link_rounded, size: 18),
-            label: const Text('Vincular Paciente'),
-          ),
-        ],
-      ),
+    final scannedInput = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => const QrScannerScreen()),
     );
-
     if (scannedInput == null || scannedInput.isEmpty || !context.mounted) {
       return;
     }
@@ -746,7 +721,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
               const SizedBox(height: 22),
               FilledButton.icon(
-                onPressed: () => _showVetQRScannerDialog(context, provider),
+                onPressed: () => _openVetQRScanner(context, provider),
                 icon: const Icon(Icons.qr_code_scanner_rounded),
                 label: const Text('Escanear QR / Vincular Paciente'),
               ),
@@ -775,7 +750,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             const SizedBox(height: 18),
             Text(
-              'No tienes mascotas registradas en tu perfil',
+              'Aún no tienes mascotas registradas',
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 20,
@@ -785,19 +760,108 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Agrega tu primera mascota o carga a Rocky para probar los recordatorios push con anticipación y cada 2 días en vacunas vencidas.',
+              'Agrega la primera ficha de tu perro o gato para gestionar sus vacunas, desparasitaciones e historial médico.',
               textAlign: TextAlign.center,
               style: TextStyle(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 22),
-            FilledButton.tonalIcon(
-              onPressed: provider.addSamplePet,
-              icon: const Icon(Icons.auto_awesome_rounded),
-              label: const Text('Cargar mascota de ejemplo (Rocky)'),
+            FilledButton.icon(
+              onPressed: () => _editPet(null),
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Agregar Mascota'),
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+class _ImportJsonDialog extends StatefulWidget {
+  const _ImportJsonDialog();
+
+  @override
+  State<_ImportJsonDialog> createState() => _ImportJsonDialogState();
+}
+
+class _ImportJsonDialogState extends State<_ImportJsonDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Importar respaldo JSON'),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 500),
+        child: TextField(
+          controller: _controller,
+          minLines: 5,
+          maxLines: 12,
+          decoration: const InputDecoration(
+            hintText:
+                'Pega aquí el contenido de Ficha Pet.json o tu respaldo...',
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _controller.text.trim()),
+          child: const Text('Importar'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ReauthDialog extends StatefulWidget {
+  const _ReauthDialog();
+
+  @override
+  State<_ReauthDialog> createState() => _ReauthDialogState();
+}
+
+class _ReauthDialogState extends State<_ReauthDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Renovar sesión'),
+      content: TextField(
+        controller: _controller,
+        obscureText: true,
+        autofocus: true,
+        decoration: const InputDecoration(
+          labelText: 'Contraseña',
+          prefixIcon: Icon(Icons.lock_rounded),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _controller.text),
+          child: const Text('Confirmar'),
+        ),
+      ],
     );
   }
 }

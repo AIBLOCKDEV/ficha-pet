@@ -45,6 +45,8 @@ class StorageService {
   final MediaStorageService _mediaStorage;
   Directory? _cachedFallbackDir;
 
+  bool get _isFlutterTest => Platform.environment.containsKey('FLUTTER_TEST');
+
   StorageService({
     Future<Directory> Function()? baseDirProvider,
     MediaStorageService? mediaStorage,
@@ -168,7 +170,8 @@ class StorageService {
       await _migrateLegacyIfNeeded(userId);
       final file = await _petsFile(userId);
       if (!file.existsSync()) return [];
-      final raw = await file.readAsString();
+      final raw =
+          _isFlutterTest ? file.readAsStringSync() : await file.readAsString();
       if (raw.trim().isEmpty) return [];
       final map = json.decode(raw) as Map<String, dynamic>;
       final list = map['allPets'] as List<dynamic>? ?? [];
@@ -186,14 +189,19 @@ class StorageService {
     final payload = json.encode({
       'allPets': pets.map((pet) => pet.toJson()).toList(),
     });
-    await file.writeAsString(payload, flush: true);
+    if (_isFlutterTest) {
+      file.writeAsStringSync(payload, flush: true);
+    } else {
+      await file.writeAsString(payload, flush: true);
+    }
   }
 
   Future<SyncState> loadSyncState(String userId) async {
     try {
       final file = await _syncFile(userId);
       if (!file.existsSync()) return SyncState();
-      final raw = await file.readAsString();
+      final raw =
+          _isFlutterTest ? file.readAsStringSync() : await file.readAsString();
       if (raw.trim().isEmpty) return SyncState();
       return SyncState.fromJson(json.decode(raw) as Map<String, dynamic>);
     } catch (_) {
@@ -203,14 +211,31 @@ class StorageService {
 
   Future<void> saveSyncState(String userId, SyncState state) async {
     final file = await _syncFile(userId);
-    await file.writeAsString(json.encode(state.toJson()), flush: true);
+    final payload = json.encode(state.toJson());
+    if (_isFlutterTest) {
+      file.writeAsStringSync(payload, flush: true);
+    } else {
+      await file.writeAsString(payload, flush: true);
+    }
   }
 
   Future<void> deleteUserData(String userId) async {
     final pFile = await _petsFile(userId);
-    if (pFile.existsSync()) await pFile.delete();
+    if (pFile.existsSync()) {
+      if (_isFlutterTest) {
+        pFile.deleteSync();
+      } else {
+        await pFile.delete();
+      }
+    }
     final sFile = await _syncFile(userId);
-    if (sFile.existsSync()) await sFile.delete();
+    if (sFile.existsSync()) {
+      if (_isFlutterTest) {
+        sFile.deleteSync();
+      } else {
+        await sFile.delete();
+      }
+    }
     await _mediaStorage.deleteUserMedia(userId);
   }
 }

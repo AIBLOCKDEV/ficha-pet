@@ -1,11 +1,10 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:ficha_pet/providers/pet_provider.dart';
 import 'package:ficha_pet/models/pet.dart';
+import 'package:ficha_pet/services/media_storage_service.dart';
 import 'package:ficha_pet/utils/date_utils.dart' as date_utils;
 import 'package:ficha_pet/utils/pet_labels.dart';
 import 'package:ficha_pet/widgets/base64_image.dart';
@@ -40,12 +39,21 @@ class _EditPetScreenState extends State<EditPetScreen> {
   String _selectedGender = '';
   String _selectedChip = '';
   String _petImageBase64 = '';
+  String _petImageLocalPath = '';
   String _vaccineCardBase64 = '';
+  String _vaccineCardLocalPath = '';
   bool _isSaving = false;
 
   Pet? _currentPet;
 
   bool get _isEditing => widget.petId != null;
+
+  bool get _isLinkedVetEdit {
+    final pet = _currentPet;
+    if (!_isEditing || pet == null) return false;
+    final provider = Provider.of<PetProvider>(context, listen: false);
+    return provider.isActiveUserVet && pet.ownerId != provider.activeUserId;
+  }
 
   @override
   void initState() {
@@ -72,7 +80,9 @@ class _EditPetScreenState extends State<EditPetScreen> {
     _selectedGender = pet.gender;
     _selectedChip = pet.chip;
     _petImageBase64 = pet.files.petImage;
+    _petImageLocalPath = pet.files.petImageLocalPath;
     _vaccineCardBase64 = pet.files.vaccineCard;
+    _vaccineCardLocalPath = pet.files.vaccineCardLocalPath;
     _emergencyNameController.text = pet.emergencyContact.name;
     _emergencyPhoneController.text = pet.emergencyContact.phone;
     _emergencyAddressController.text = pet.emergencyContact.address;
@@ -115,28 +125,32 @@ class _EditPetScreenState extends State<EditPetScreen> {
   Future<void> _pickImage(ImageSource source, {required bool isPetImage}) async {
     try {
       final picker = ImagePicker();
-      // Se reduce tamaño/calidad para no saturar el almacenamiento local.
       final image = await picker.pickImage(
         source: source,
-        maxWidth: isPetImage ? 800 : 1600,
-        maxHeight: isPetImage ? 800 : 1600,
-        imageQuality: 80,
+        maxWidth: isPetImage ? 1000 : 1400,
+        maxHeight: isPetImage ? 1000 : 1400,
+        imageQuality: 85,
       );
-      if (image == null) return;
+      if (image == null || !mounted) return;
       final bytes = await image.readAsBytes();
-      final name = image.name.toLowerCase();
-      final mime = image.mimeType ??
-          (name.endsWith('.png')
-              ? 'image/png'
-              : name.endsWith('.webp')
-                  ? 'image/webp'
-                  : 'image/jpeg');
-      final dataUri = 'data:$mime;base64,${base64Encode(bytes)}';
+      if (!mounted) return;
+      final provider = Provider.of<PetProvider>(context, listen: false);
+      final userId = provider.activeUserId.isNotEmpty
+          ? provider.activeUserId
+          : 'default';
+      final savedPath = await provider.mediaStorage.saveCompressedImage(
+        userId: userId,
+        bytes: bytes,
+        kind: isPetImage ? MediaKind.avatar : MediaKind.document,
+      );
+      if (!mounted) return;
       setState(() {
         if (isPetImage) {
-          _petImageBase64 = dataUri;
+          _petImageLocalPath = savedPath;
+          _petImageBase64 = '';
         } else {
-          _vaccineCardBase64 = dataUri;
+          _vaccineCardLocalPath = savedPath;
+          _vaccineCardBase64 = '';
         }
       });
     } catch (e) {
@@ -187,7 +201,9 @@ class _EditPetScreenState extends State<EditPetScreen> {
         weightHistory: List.of(_currentPet?.weightHistory ?? []),
         files: PetFiles(
           petImage: _petImageBase64,
+          petImageLocalPath: _petImageLocalPath,
           vaccineCard: _vaccineCardBase64,
+          vaccineCardLocalPath: _vaccineCardLocalPath,
           exams: List.of(_currentPet?.files.exams ?? []),
         ),
         emergencyContact: EmergencyContact(
@@ -272,6 +288,7 @@ class _EditPetScreenState extends State<EditPetScreen> {
                     const SizedBox(height: 16),
                     TextFormField(
                       controller: _nameController,
+                      enabled: !_isLinkedVetEdit,
                       textCapitalization: TextCapitalization.words,
                       decoration: const InputDecoration(
                         labelText: 'Nombre de la mascota *',
@@ -290,6 +307,7 @@ class _EditPetScreenState extends State<EditPetScreen> {
                     _buildSelector(
                       title: 'Tipo *',
                       selected: _selectedType,
+                      enabled: !_isLinkedVetEdit,
                       options: [
                         ('dog', 'Perro', petTypeIcon('dog')),
                         ('cat', 'Gato', petTypeIcon('cat')),
@@ -304,6 +322,7 @@ class _EditPetScreenState extends State<EditPetScreen> {
                           child: _buildDateField(
                             controller: _birthdayController,
                             label: 'Nacimiento',
+                            enabled: !_isLinkedVetEdit,
                             onTap: () => _pickDate(
                               _birthdayController,
                               firstDate: DateTime(1990),
@@ -344,6 +363,7 @@ class _EditPetScreenState extends State<EditPetScreen> {
                     _buildSelector(
                       title: 'Sexo *',
                       selected: _selectedGender,
+                      enabled: !_isLinkedVetEdit,
                       options: const [
                         ('male', 'Macho', Icons.male),
                         ('female', 'Hembra', Icons.female),
@@ -353,6 +373,7 @@ class _EditPetScreenState extends State<EditPetScreen> {
                     const SizedBox(height: 16),
                     TextFormField(
                       controller: _breedController,
+                      enabled: !_isLinkedVetEdit,
                       textCapitalization: TextCapitalization.words,
                       decoration: const InputDecoration(labelText: 'Raza'),
                     ),
@@ -360,6 +381,7 @@ class _EditPetScreenState extends State<EditPetScreen> {
                     _buildSelector(
                       title: 'Microchip *',
                       selected: _selectedChip,
+                      enabled: !_isLinkedVetEdit,
                       options: const [
                         ('yes', 'Sí', Icons.check),
                         ('no', 'No', Icons.close),
@@ -445,12 +467,14 @@ class _EditPetScreenState extends State<EditPetScreen> {
                     const SizedBox(height: 16),
                     TextFormField(
                       controller: _emergencyNameController,
+                      enabled: !_isLinkedVetEdit,
                       textCapitalization: TextCapitalization.words,
                       decoration: const InputDecoration(labelText: 'Nombre'),
                     ),
                     const SizedBox(height: 16),
                     TextFormField(
                       controller: _emergencyPhoneController,
+                      enabled: !_isLinkedVetEdit,
                       decoration: const InputDecoration(labelText: 'Teléfono'),
                       keyboardType: TextInputType.phone,
                       inputFormatters: [
@@ -467,6 +491,7 @@ class _EditPetScreenState extends State<EditPetScreen> {
                     const SizedBox(height: 16),
                     TextFormField(
                       controller: _emergencyAddressController,
+                      enabled: !_isLinkedVetEdit,
                       decoration: const InputDecoration(labelText: 'Dirección'),
                       maxLines: 2,
                     ),
@@ -503,10 +528,14 @@ class _EditPetScreenState extends State<EditPetScreen> {
 
   Widget _buildProfileImage() {
     final scheme = Theme.of(context).colorScheme;
+    final hasImage =
+        _petImageBase64.isNotEmpty || _petImageLocalPath.isNotEmpty;
     return Stack(
       children: [
         GestureDetector(
-          onTap: () => _showImagePickerDialog(isPetImage: true),
+          onTap: _isLinkedVetEdit
+              ? null
+              : () => _showImagePickerDialog(isPetImage: true),
           child: Container(
             width: 120,
             height: 120,
@@ -518,6 +547,7 @@ class _EditPetScreenState extends State<EditPetScreen> {
             child: ClipOval(
               child: Base64Image(
                 source: _petImageBase64,
+                localPath: _petImageLocalPath,
                 placeholder: Icon(
                   Icons.camera_alt_rounded,
                   size: 46,
@@ -527,11 +557,14 @@ class _EditPetScreenState extends State<EditPetScreen> {
             ),
           ),
         ),
-        if (_petImageBase64.isNotEmpty)
+        if (hasImage && !_isLinkedVetEdit)
           Positioned(
             right: 0,
             top: 0,
-            child: _removeButton(() => setState(() => _petImageBase64 = '')),
+            child: _removeButton(() => setState(() {
+                  _petImageBase64 = '';
+                  _petImageLocalPath = '';
+                })),
           ),
       ],
     );
@@ -539,6 +572,8 @@ class _EditPetScreenState extends State<EditPetScreen> {
 
   Widget _buildVaccineCard() {
     final scheme = Theme.of(context).colorScheme;
+    final hasImage =
+        _vaccineCardBase64.isNotEmpty || _vaccineCardLocalPath.isNotEmpty;
     return Stack(
       children: [
         GestureDetector(
@@ -555,6 +590,7 @@ class _EditPetScreenState extends State<EditPetScreen> {
               borderRadius: BorderRadius.circular(16),
               child: Base64Image(
                 source: _vaccineCardBase64,
+                localPath: _vaccineCardLocalPath,
                 fit: BoxFit.contain,
                 placeholder: Center(
                   child: Column(
@@ -572,12 +608,14 @@ class _EditPetScreenState extends State<EditPetScreen> {
             ),
           ),
         ),
-        if (_vaccineCardBase64.isNotEmpty)
+        if (hasImage)
           Positioned(
             right: 6,
             top: 6,
-            child:
-                _removeButton(() => setState(() => _vaccineCardBase64 = '')),
+            child: _removeButton(() => setState(() {
+                  _vaccineCardBase64 = '';
+                  _vaccineCardLocalPath = '';
+                })),
           ),
       ],
     );
@@ -603,16 +641,18 @@ class _EditPetScreenState extends State<EditPetScreen> {
     required String label,
     required VoidCallback onTap,
     String? helper,
+    bool enabled = true,
   }) {
     return TextFormField(
       controller: controller,
       readOnly: true,
-      onTap: onTap,
+      enabled: enabled,
+      onTap: enabled ? onTap : null,
       decoration: InputDecoration(
         labelText: label,
         helperText: helper,
         prefixIcon: const Icon(Icons.event_rounded),
-        suffixIcon: controller.text.isEmpty
+        suffixIcon: (!enabled || controller.text.isEmpty)
             ? null
             : IconButton(
                 tooltip: 'Borrar fecha',
@@ -640,35 +680,42 @@ class _EditPetScreenState extends State<EditPetScreen> {
     required String selected,
     required List<(String, String, IconData)> options,
     required ValueChanged<String> onChanged,
+    bool enabled = true,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          title,
-          style: TextStyle(
-            fontWeight: FontWeight.w600,
-            color: scheme.onSurface,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Row(
+    return IgnorePointer(
+      ignoring: !enabled,
+      child: Opacity(
+        opacity: enabled ? 1.0 : 0.6,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            for (var i = 0; i < options.length; i++) ...[
-              if (i > 0) const SizedBox(width: 8),
-              Expanded(
-                child: _buildSelectionButton(
-                  label: options[i].$2,
-                  icon: options[i].$3,
-                  isSelected: options[i].$1 == selected,
-                  onTap: () => onChanged(options[i].$1),
-                ),
+            Text(
+              title,
+              style: TextStyle(
+                fontWeight: FontWeight.w600,
+                color: scheme.onSurface,
               ),
-            ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                for (var i = 0; i < options.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 8),
+                  Expanded(
+                    child: _buildSelectionButton(
+                      label: options[i].$2,
+                      icon: options[i].$3,
+                      isSelected: options[i].$1 == selected,
+                      onTap: () => onChanged(options[i].$1),
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ],
         ),
-      ],
+      ),
     );
   }
 

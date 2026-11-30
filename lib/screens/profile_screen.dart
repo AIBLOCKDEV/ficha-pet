@@ -3,60 +3,31 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:ficha_pet/providers/auth_provider.dart';
 import 'package:ficha_pet/providers/pet_provider.dart';
+import 'package:ficha_pet/screens/legal_privacy_screen.dart';
 import 'package:ficha_pet/services/api_service.dart';
+import 'package:ficha_pet/utils/app_config.dart';
 import 'package:ficha_pet/utils/app_theme.dart';
 
 class ProfileScreen extends StatelessWidget {
-  const ProfileScreen({super.key});
+  final bool? showDevControls;
+
+  const ProfileScreen({super.key, this.showDevControls});
 
   Future<void> _editProfileDialog(
       BuildContext context, AuthProvider auth) async {
     final user = auth.currentUser;
     if (user == null) return;
-    final nameController = TextEditingController(text: user.name);
-    final phoneController = TextEditingController(text: user.phone);
-
-    final saved = await showDialog<bool>(
+    final res = await showDialog<({String name, String phone})>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Editar Perfil'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: nameController,
-              decoration: const InputDecoration(
-                labelText: 'Nombre completo',
-                prefixIcon: Icon(Icons.badge_rounded),
-              ),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              controller: phoneController,
-              decoration: const InputDecoration(
-                labelText: 'Teléfono',
-                prefixIcon: Icon(Icons.call_rounded),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Guardar'),
-          ),
-        ],
+      builder: (_) => _EditProfileDialog(
+        initialName: user.name,
+        initialPhone: user.phone,
       ),
     );
-
-    if (saved == true && nameController.text.trim().isNotEmpty) {
+    if (res != null && res.name.trim().isNotEmpty) {
       await auth.updateProfile(
-        name: nameController.text.trim(),
-        phone: phoneController.text.trim(),
+        name: res.name.trim(),
+        phone: res.phone.trim(),
       );
     }
   }
@@ -65,54 +36,72 @@ class ProfileScreen extends StatelessWidget {
     final api = ApiService();
     final currentUrl = await api.getBaseUrl();
     if (!context.mounted) return;
-    final controller = TextEditingController(text: currentUrl);
 
-    await showDialog<void>(
+    final updatedUrl = await showDialog<String>(
+      context: context,
+      builder: (_) => _ServerConfigDialog(initialUrl: currentUrl),
+    );
+    if (updatedUrl == null || !context.mounted) return;
+    try {
+      await api.setBaseUrl(updatedUrl);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text('URL del servidor actualizada'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$e'.replaceFirst('Bad state: ', ''))),
+        );
+      }
+    }
+  }
+
+  Future<void> _confirmDeleteAccount(
+    BuildContext context,
+    AuthProvider auth,
+  ) async {
+    final scheme = Theme.of(context).colorScheme;
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Servidor Backend y Base de Datos'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'URL de la API REST para sincronizar usuarios, mascotas y notificaciones push:',
-              style: TextStyle(fontSize: 13),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              decoration: const InputDecoration(
-                labelText: 'URL del Servidor API',
-                prefixIcon: Icon(Icons.dns_rounded),
-                hintText: 'https://tu-dominio.com/api',
-              ),
-            ),
-          ],
+        title: const Text('Eliminar mi cuenta'),
+        content: const Text(
+          'Esta acción eliminará permanentemente tu cuenta, tus fichas de mascotas, historial médico, archivos adjuntos y recordatorios tanto del dispositivo como del servidor. No se puede deshacer.',
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
+            onPressed: () => Navigator.pop(dialogContext, false),
             child: const Text('Cancelar'),
           ),
           FilledButton(
-            onPressed: () async {
-              await api.setBaseUrl(controller.text);
-              if (dialogContext.mounted) Navigator.pop(dialogContext);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    behavior: SnackBarBehavior.floating,
-                    content: Text('URL del servidor actualizada'),
-                  ),
-                );
-              }
-            },
-            child: const Text('Guardar'),
+            style: FilledButton.styleFrom(
+              backgroundColor: scheme.error,
+              foregroundColor: scheme.onError,
+            ),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Eliminar definitivamente'),
           ),
         ],
       ),
     );
+    if (confirmed != true || !context.mounted) return;
+
+    try {
+      await auth.deleteAccount();
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(e.toString().replaceFirst('Bad state: ', '')),
+        ),
+      );
+    }
   }
 
   @override
@@ -121,6 +110,7 @@ class ProfileScreen extends StatelessWidget {
     final auth = Provider.of<AuthProvider>(context);
     final petProvider = Provider.of<PetProvider>(context);
     final user = auth.currentUser;
+    final isDev = showDevControls ?? AppConfig.devMode;
 
     if (user == null) return const SizedBox.shrink();
 
@@ -136,7 +126,6 @@ class ProfileScreen extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
       children: [
-        // Cabecera de perfil Material You
         Container(
           padding: const EdgeInsets.all(22),
           decoration: BoxDecoration(
@@ -222,8 +211,6 @@ class ProfileScreen extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 16),
-
-        // Resumen estadístico del usuario
         Row(
           children: [
             Expanded(
@@ -246,8 +233,6 @@ class ProfileScreen extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 20),
-
-        // Personalización Material You
         Text(
           'Diseño Material You',
           style: TextStyle(
@@ -318,10 +303,8 @@ class ProfileScreen extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 20),
-
-        // Datos, Servidor y Sesión
         Text(
-          'Cuenta, Respaldo y Servidor',
+          'Cuenta, Respaldo y Privacidad',
           style: TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w700,
@@ -332,45 +315,72 @@ class ProfileScreen extends StatelessWidget {
         Card(
           child: Column(
             children: [
-              ListTile(
-                leading: const Icon(Icons.dns_rounded),
-                title: const Text('Configurar servidor y base de datos'),
-                subtitle: Text(auth.isServerConnected
-                    ? 'Sincronización con servidor activa'
-                    : 'Modo local activo (listo para conectar a servidor)'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => _serverConfigDialog(context),
-              ),
-              const Divider(height: 1),
+              if (isDev) ...[
+                ListTile(
+                  leading: const Icon(Icons.dns_rounded),
+                  title: const Text('Configurar servidor y base de datos'),
+                  subtitle: Text(auth.isServerConnected
+                      ? 'Sincronización con servidor activa (DEV)'
+                      : 'Modo local activo (DEV)'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _serverConfigDialog(context),
+                ),
+                const Divider(height: 1),
+              ],
               ListTile(
                 leading: const Icon(Icons.download_rounded),
                 title: const Text('Exportar respaldo JSON de mis mascotas'),
                 trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () async {
+                  final jsonStr = await petProvider.exportBackupJsonAsync();
+                  await Clipboard.setData(ClipboardData(text: jsonStr));
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        behavior: SnackBarBehavior.floating,
+                        content:
+                            Text('Respaldo JSON copiado al portapapeles'),
+                      ),
+                    );
+                  }
+                },
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.privacy_tip_outlined),
+                title: const Text('Política de Privacidad'),
+                subtitle: const Text('Uso de datos, permisos y aviso veterinario'),
+                trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () {
-                  final jsonStr = petProvider.exportBackupJson();
-                  Clipboard.setData(ClipboardData(text: jsonStr));
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      behavior: SnackBarBehavior.floating,
-                      content:
-                          Text('Respaldo JSON copiado al portapapeles'),
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const LegalPrivacyScreen(),
                     ),
                   );
                 },
               ),
               const Divider(height: 1),
               ListTile(
-                leading: Icon(Icons.logout_rounded, color: scheme.error),
+                leading: Icon(Icons.logout_rounded, color: scheme.onSurface),
+                title: const Text('Cerrar sesión'),
+                subtitle: const Text(
+                    'Cambiar de usuario o iniciar sesión con otra cuenta'),
+                onTap: auth.logout,
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: Icon(Icons.delete_forever_rounded, color: scheme.error),
                 title: Text(
-                  'Cerrar sesión',
+                  'Eliminar mi cuenta',
                   style: TextStyle(
                     color: scheme.error,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
                 subtitle: const Text(
-                    'Cambiar de usuario o registrar una nueva cuenta'),
-                onTap: auth.logout,
+                    'Borra permanentemente tu cuenta, mascotas y archivos'),
+                onTap: () => _confirmDeleteAccount(context, auth),
               ),
             ],
           ),
@@ -422,6 +432,139 @@ class ProfileScreen extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _EditProfileDialog extends StatefulWidget {
+  final String initialName;
+  final String initialPhone;
+
+  const _EditProfileDialog({
+    required this.initialName,
+    required this.initialPhone,
+  });
+
+  @override
+  State<_EditProfileDialog> createState() => _EditProfileDialogState();
+}
+
+class _EditProfileDialogState extends State<_EditProfileDialog> {
+  late final TextEditingController _nameController;
+  late final TextEditingController _phoneController;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(text: widget.initialName);
+    _phoneController = TextEditingController(text: widget.initialPhone);
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _phoneController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Editar Perfil'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _nameController,
+            decoration: const InputDecoration(
+              labelText: 'Nombre completo',
+              prefixIcon: Icon(Icons.badge_rounded),
+            ),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _phoneController,
+            decoration: const InputDecoration(
+              labelText: 'Teléfono',
+              prefixIcon: Icon(Icons.call_rounded),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(
+            context,
+            (name: _nameController.text, phone: _phoneController.text),
+          ),
+          child: const Text('Guardar'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ServerConfigDialog extends StatefulWidget {
+  final String initialUrl;
+
+  const _ServerConfigDialog({required this.initialUrl});
+
+  @override
+  State<_ServerConfigDialog> createState() => _ServerConfigDialogState();
+}
+
+class _ServerConfigDialogState extends State<_ServerConfigDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialUrl);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Servidor Backend y Base de Datos'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'URL de la API REST para sincronizar usuarios y mascotas en desarrollo:',
+            style: TextStyle(fontSize: 13),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _controller,
+            decoration: const InputDecoration(
+              labelText: 'URL del Servidor API',
+              prefixIcon: Icon(Icons.dns_rounded),
+              hintText: 'http://192.168.1.X:3000/api',
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _controller.text),
+          child: const Text('Guardar'),
+        ),
+      ],
     );
   }
 }

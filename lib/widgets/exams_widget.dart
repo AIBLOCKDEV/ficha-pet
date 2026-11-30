@@ -1,10 +1,9 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:ficha_pet/models/pet.dart';
 import 'package:ficha_pet/providers/pet_provider.dart';
+import 'package:ficha_pet/services/media_storage_service.dart';
 import 'package:ficha_pet/widgets/base64_image.dart';
 
 class ExamsWidget extends StatefulWidget {
@@ -17,68 +16,57 @@ class ExamsWidget extends StatefulWidget {
 }
 
 class _ExamsWidgetState extends State<ExamsWidget> {
+  static const int maxExamsPerPet = 10;
   bool _saving = false;
 
   Future<void> _addExam() async {
+    if (widget.pet.files.exams.length >= maxExamsPerPet) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Máximo $maxExamsPerPet exámenes adjuntos por mascota'),
+        ),
+      );
+      return;
+    }
+
     try {
       final picker = ImagePicker();
       final image = await picker.pickImage(
         source: ImageSource.gallery,
-        maxWidth: 1600,
-        maxHeight: 1600,
-        imageQuality: 80,
+        maxWidth: 1400,
+        maxHeight: 1400,
+        imageQuality: 85,
       );
       if (image == null || !mounted) return;
 
-      final nameController = TextEditingController(text: image.name);
       final customName = await showDialog<String>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Nombre del examen o documento'),
-          content: TextField(
-            controller: nameController,
-            autofocus: true,
-            decoration: const InputDecoration(
-              labelText: 'Ej.: Hemograma 2026, Radiografía...',
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Cancelar'),
-            ),
-            FilledButton(
-              onPressed: () =>
-                  Navigator.pop(dialogContext, nameController.text.trim()),
-              child: const Text('Guardar'),
-            ),
-          ],
-        ),
+        builder: (_) => _ExamNameDialog(initialName: image.name),
       );
       if (customName == null || !mounted) return;
 
       setState(() => _saving = true);
       final bytes = await image.readAsBytes();
-      final lower = image.name.toLowerCase();
-      final mime = image.mimeType ??
-          (lower.endsWith('.png')
-              ? 'image/png'
-              : lower.endsWith('.webp')
-                  ? 'image/webp'
-                  : 'image/jpeg');
-      final dataUri = 'data:$mime;base64,${base64Encode(bytes)}';
+      if (!mounted) return;
+      final provider = Provider.of<PetProvider>(context, listen: false);
+      final userId = provider.activeUserId.isNotEmpty
+          ? provider.activeUserId
+          : 'default';
+      final savedPath = await provider.mediaStorage.saveCompressedImage(
+        userId: userId,
+        bytes: bytes,
+        kind: MediaKind.exam,
+      );
 
       final newExam = ExamFile(
         name: customName.isEmpty ? image.name : customName,
-        type: mime,
-        data: dataUri,
+        type: 'image/jpeg',
+        data: '',
+        localPath: savedPath,
       );
 
       if (!mounted) return;
-      final provider = Provider.of<PetProvider>(context, listen: false);
-      final updatedFiles = PetFiles(
-        petImage: widget.pet.files.petImage,
-        vaccineCard: widget.pet.files.vaccineCard,
+      final updatedFiles = widget.pet.files.copyWith(
         exams: [...widget.pet.files.exams, newExam],
       );
       await provider.updatePet(widget.pet.copyWith(files: updatedFiles));
@@ -121,9 +109,7 @@ class _ExamsWidgetState extends State<ExamsWidget> {
     setState(() => _saving = true);
     try {
       final provider = Provider.of<PetProvider>(context, listen: false);
-      final updatedFiles = PetFiles(
-        petImage: widget.pet.files.petImage,
-        vaccineCard: widget.pet.files.vaccineCard,
+      final updatedFiles = widget.pet.files.copyWith(
         exams:
             widget.pet.files.exams.where((e) => !identical(e, exam)).toList(),
       );
@@ -166,6 +152,7 @@ class _ExamsWidgetState extends State<ExamsWidget> {
                 maxScale: 5,
                 child: Base64Image(
                   source: exam.data,
+                  localPath: exam.localPath,
                   fit: BoxFit.contain,
                   placeholder: const Padding(
                     padding: EdgeInsets.all(32),
@@ -197,7 +184,7 @@ class _ExamsWidgetState extends State<ExamsWidget> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    'Archivos adjuntos (${exams.length})',
+                    'Archivos adjuntos (${exams.length}/$maxExamsPerPet)',
                     style: TextStyle(
                       fontWeight: FontWeight.w600,
                       color: scheme.onSurface,
@@ -240,6 +227,55 @@ class _ExamsWidgetState extends State<ExamsWidget> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _ExamNameDialog extends StatefulWidget {
+  final String initialName;
+
+  const _ExamNameDialog({required this.initialName});
+
+  @override
+  State<_ExamNameDialog> createState() => _ExamNameDialogState();
+}
+
+class _ExamNameDialogState extends State<_ExamNameDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Nombre del examen o documento'),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        decoration: const InputDecoration(
+          labelText: 'Ej.: Hemograma 2026, Radiografía...',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _controller.text.trim()),
+          child: const Text('Guardar'),
+        ),
+      ],
     );
   }
 }

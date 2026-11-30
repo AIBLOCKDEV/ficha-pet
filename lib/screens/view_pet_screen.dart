@@ -138,6 +138,7 @@ class ViewPetScreen extends StatelessWidget {
                             child: ClipOval(
                               child: Base64Image(
                                 source: pet.files.petImage,
+                                localPath: pet.files.petImageLocalPath,
                                 placeholder: Icon(
                                   petTypeIcon(pet.type),
                                   size: 72,
@@ -162,7 +163,7 @@ class ViewPetScreen extends StatelessWidget {
                                 onPressed: () => _showQRCode(context, pet),
                               ),
                               if (pet.linkedVetIds.isNotEmpty)
-                                Chip(
+                                ActionChip(
                                   avatar: Icon(
                                     Icons.sync_rounded,
                                     size: 16,
@@ -178,6 +179,13 @@ class ViewPetScreen extends StatelessWidget {
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
+                                  onPressed: isLinkedPatient
+                                      ? null
+                                      : () => _showLinkedVetsDialog(
+                                            context,
+                                            provider,
+                                            pet,
+                                          ),
                                 ),
                             ],
                           ),
@@ -213,7 +221,8 @@ class ViewPetScreen extends StatelessWidget {
                     if (pet.lastVaccineDate.isNotEmpty ||
                         pet.nextVaccineDate.isNotEmpty ||
                         pet.vaccineType.isNotEmpty ||
-                        pet.files.vaccineCard.isNotEmpty) ...[
+                        pet.files.vaccineCard.isNotEmpty ||
+                        pet.files.vaccineCardLocalPath.isNotEmpty) ...[
                       _buildSectionTitle(context, 'Vacunación'),
                       const SizedBox(height: 12),
                       _buildInfoCard([
@@ -226,7 +235,8 @@ class ViewPetScreen extends StatelessWidget {
                         if (pet.vaccineType.isNotEmpty)
                           _buildInfoRow(
                               context, 'Tipo de vacuna', pet.vaccineType),
-                        if (pet.files.vaccineCard.isNotEmpty) ...[
+                        if (pet.files.vaccineCard.isNotEmpty ||
+                            pet.files.vaccineCardLocalPath.isNotEmpty) ...[
                           const SizedBox(height: 8),
                           Text(
                             'Carnet de vacunación',
@@ -237,12 +247,16 @@ class ViewPetScreen extends StatelessWidget {
                           ),
                           const SizedBox(height: 8),
                           GestureDetector(
-                            onTap: () =>
-                                _showFullImage(context, pet.files.vaccineCard),
+                            onTap: () => _showFullImage(
+                              context,
+                              pet.files.vaccineCard,
+                              localPath: pet.files.vaccineCardLocalPath,
+                            ),
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(14),
                               child: Base64Image(
                                 source: pet.files.vaccineCard,
+                                localPath: pet.files.vaccineCardLocalPath,
                                 fit: BoxFit.contain,
                                 placeholder: Container(
                                   height: 200,
@@ -417,7 +431,8 @@ class ViewPetScreen extends StatelessWidget {
     }
   }
 
-  void _showFullImage(BuildContext context, String source) {
+  void _showFullImage(BuildContext context, String source,
+      {String localPath = ''}) {
     showDialog(
       context: context,
       builder: (dialogContext) => Dialog(
@@ -428,6 +443,7 @@ class ViewPetScreen extends StatelessWidget {
               maxScale: 5,
               child: Base64Image(
                 source: source,
+                localPath: localPath,
                 fit: BoxFit.contain,
                 placeholder: const SizedBox(height: 200),
               ),
@@ -512,37 +528,9 @@ class ViewPetScreen extends StatelessWidget {
 
   Future<void> _showAddWeightDialog(
       BuildContext context, PetProvider provider, Pet pet) async {
-    final controller = TextEditingController(text: pet.weight);
     final newWeight = await showDialog<double>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Registrar nuevo peso'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(
-            labelText: 'Peso (kg)',
-            suffixText: 'kg',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final value =
-                  double.tryParse(controller.text.trim().replaceAll(',', '.'));
-              if (value != null && value > 0 && value <= 200) {
-                Navigator.pop(dialogContext, value);
-              }
-            },
-            child: const Text('Guardar'),
-          ),
-        ],
-      ),
+      builder: (_) => _AddWeightDialog(initialWeight: pet.weight),
     );
     if (newWeight == null || !context.mounted) return;
     await provider.updatePet(pet.copyWith(weight: newWeight.toString()));
@@ -558,7 +546,8 @@ class ViewPetScreen extends StatelessWidget {
 
   Future<void> _exportToPDF(BuildContext context, Pet pet) async {
     try {
-      await PDFService().generatePetPDF(pet);
+      final provider = Provider.of<PetProvider>(context, listen: false);
+      await PDFService().generatePetPDF(pet, media: provider.mediaStorage);
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -568,8 +557,73 @@ class ViewPetScreen extends StatelessWidget {
     }
   }
 
+  void _showLinkedVetsDialog(
+    BuildContext context,
+    PetProvider provider,
+    Pet pet,
+  ) {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Veterinarios vinculados'),
+        content: SizedBox(
+          width: 320,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: pet.linkedVetIds
+                .map(
+                  (vetId) => ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.medical_services_rounded),
+                    title: Text('Veterinario ($vetId)'),
+                    trailing: TextButton(
+                      onPressed: () async {
+                        Navigator.pop(dialogContext);
+                        try {
+                          await provider.revokeVet(pet.id!, vetId);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                behavior: SnackBarBehavior.floating,
+                                content: Text('Acceso veterinario revocado'),
+                              ),
+                            );
+                          }
+                        } catch (e) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                    e.toString().replaceFirst('Bad state: ', '')),
+                              ),
+                            );
+                          }
+                        }
+                      },
+                      child: const Text('Revocar'),
+                    ),
+                  ),
+                )
+                .toList(),
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cerrar'),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _showQRCode(BuildContext context, Pet pet) {
     final scheme = Theme.of(context).colorScheme;
+    final auth = Provider.of<AuthProvider>(context, listen: false);
+    final provider = Provider.of<PetProvider>(context, listen: false);
+    final isOwner = !(auth.currentUser?.isVet ?? false) ||
+        pet.ownerId == auth.currentUser?.id;
+
     showDialog(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -618,6 +672,23 @@ class ViewPetScreen extends StatelessWidget {
           ),
         ),
         actions: [
+          if (isOwner && pet.id != null)
+            TextButton.icon(
+              onPressed: () async {
+                Navigator.pop(dialogContext);
+                final next = await provider.regenerateShareCode(pet.id!);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      behavior: SnackBarBehavior.floating,
+                      content: Text('Nuevo código QR generado: $next'),
+                    ),
+                  );
+                }
+              },
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Regenerar código'),
+            ),
           TextButton.icon(
             onPressed: () {
               Clipboard.setData(ClipboardData(text: pet.shareCode));
@@ -637,6 +708,63 @@ class ViewPetScreen extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _AddWeightDialog extends StatefulWidget {
+  final String initialWeight;
+
+  const _AddWeightDialog({required this.initialWeight});
+
+  @override
+  State<_AddWeightDialog> createState() => _AddWeightDialogState();
+}
+
+class _AddWeightDialogState extends State<_AddWeightDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialWeight);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Registrar nuevo peso'),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        decoration: const InputDecoration(
+          labelText: 'Peso (kg)',
+          suffixText: 'kg',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: () {
+            final value =
+                double.tryParse(_controller.text.trim().replaceAll(',', '.'));
+            if (value != null && value > 0 && value <= 200) {
+              Navigator.pop(context, value);
+            }
+          },
+          child: const Text('Guardar'),
+        ),
+      ],
     );
   }
 }

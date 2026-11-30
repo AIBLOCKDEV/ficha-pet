@@ -1,22 +1,85 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:ficha_pet/models/pet.dart';
+import 'package:ficha_pet/services/media_storage_service.dart';
 import 'package:ficha_pet/utils/date_utils.dart';
 import 'package:ficha_pet/utils/pet_labels.dart';
 import 'package:ficha_pet/widgets/base64_image.dart' show decodeBase64Image;
 
-class PDFService {
-  Future<void> generatePetPDF(Pet pet) async {
-    final pdf = pw.Document();
+/// Limpia emojis/runas fuera de BMP que no tienen glifo en fuentes estándar TTF.
+String pdfSafeText(String input) {
+  final buffer = StringBuffer();
+  for (final rune in input.runes) {
+    if (rune <= 0xFFFF) {
+      buffer.writeCharCode(rune);
+    }
+  }
+  return buffer.toString().replaceAll(RegExp(r'\s{2,}'), ' ').trim();
+}
 
-    // Decodificar imágenes base64
-    final petImageBytes = decodeBase64Image(pet.files.petImage);
-    final vaccineCardBytes = decodeBase64Image(pet.files.vaccineCard);
+class PDFService {
+  Future<Uint8List?> _loadImageBytes({
+    required String localPath,
+    required String base64OrDataUri,
+    MediaStorageService? media,
+  }) async {
+    if (localPath.isNotEmpty) {
+      final f = File(localPath);
+      if (f.existsSync()) {
+        return f.readAsBytes();
+      }
+    }
+    if (base64OrDataUri.isNotEmpty) {
+      if (media != null && !base64OrDataUri.startsWith('data:')) {
+        final f = File(base64OrDataUri);
+        if (f.existsSync()) return f.readAsBytes();
+      }
+      return decodeBase64Image(base64OrDataUri);
+    }
+    return null;
+  }
+
+  Future<pw.ThemeData?> _loadUnicodeTheme() async {
+    try {
+      final regularData = await rootBundle.load('assets/fonts/Roboto-Regular.ttf');
+      final boldData = await rootBundle.load('assets/fonts/Roboto-Bold.ttf');
+      return pw.ThemeData.withFont(
+        base: pw.Font.ttf(regularData),
+        bold: pw.Font.ttf(boldData),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Uint8List> buildPetPdfBytes(
+    Pet pet, {
+    MediaStorageService? media,
+  }) async {
+    final unicodeTheme = await _loadUnicodeTheme();
+    final pdf = pw.Document(theme: unicodeTheme);
+
+    final petImageBytes = await _loadImageBytes(
+      localPath: pet.files.petImageLocalPath,
+      base64OrDataUri: pet.files.petImage,
+      media: media,
+    );
+    final vaccineCardBytes = await _loadImageBytes(
+      localPath: pet.files.vaccineCardLocalPath,
+      base64OrDataUri: pet.files.vaccineCard,
+      media: media,
+    );
+
     final pw.MemoryImage? petImage =
         petImageBytes != null ? pw.MemoryImage(petImageBytes) : null;
     final pw.MemoryImage? vaccineCardImage =
         vaccineCardBytes != null ? pw.MemoryImage(vaccineCardBytes) : null;
+
+    final safePetName = pdfSafeText(pet.name);
 
     pdf.addPage(
       pw.MultiPage(
@@ -24,11 +87,10 @@ class PDFService {
         margin: const pw.EdgeInsets.all(32),
         build: (pw.Context context) {
           return [
-            // Encabezado
             pw.Header(
               level: 0,
               child: pw.Text(
-                'Ficha Pet - ${pet.name.isNotEmpty ? pet.name : "Mascota"}',
+                'Ficha Pet - ${safePetName.isNotEmpty ? safePetName : "Mascota"}',
                 style: pw.TextStyle(
                   fontSize: 24,
                   fontWeight: pw.FontWeight.bold,
@@ -36,8 +98,6 @@ class PDFService {
               ),
             ),
             pw.SizedBox(height: 20),
-
-            // Imagen de la mascota
             if (petImage != null)
               pw.Center(
                 child: pw.ClipOval(
@@ -45,31 +105,38 @@ class PDFService {
                 ),
               ),
             pw.SizedBox(height: 20),
-
-            // Información Básica
             pw.Header(level: 1, text: 'Información Básica'),
-            _buildInfoRow('Nombre', pet.name.isNotEmpty ? pet.name : 'Sin nombre'),
+            _buildInfoRow(
+              'Nombre',
+              safePetName.isNotEmpty ? safePetName : 'Sin nombre',
+            ),
+            _buildInfoRow('Código clínico', pdfSafeText(pet.shareCode)),
             _buildInfoRow('Tipo', petTypeLabel(pet.type)),
-            _buildInfoRow('Raza', pet.breed.isNotEmpty ? pet.breed : 'Sin raza'),
+            _buildInfoRow(
+              'Raza',
+              pdfSafeText(pet.breed).isNotEmpty
+                  ? pdfSafeText(pet.breed)
+                  : 'Sin raza',
+            ),
             _buildInfoRow('Sexo', petGenderLabel(pet.gender)),
             if (pet.birthday.isNotEmpty)
               _buildInfoRow('Nacimiento', formatDate(pet.birthday)),
             if (pet.weight.isNotEmpty)
-              _buildInfoRow('Peso', '${pet.weight} kg'),
+              _buildInfoRow('Peso', '${pdfSafeText(pet.weight)} kg'),
             _buildInfoRow('Microchip', petChipLabel(pet.chip)),
             pw.SizedBox(height: 20),
-
-            // Vacunación
             if (pet.lastVaccineDate.isNotEmpty ||
                 pet.nextVaccineDate.isNotEmpty ||
-                pet.vaccineType.isNotEmpty) ...[
+                pet.vaccineType.isNotEmpty ||
+                vaccineCardImage != null) ...[
               pw.Header(level: 1, text: 'Vacunación'),
               if (pet.lastVaccineDate.isNotEmpty)
                 _buildInfoRow('Última vacuna', formatDate(pet.lastVaccineDate)),
               if (pet.nextVaccineDate.isNotEmpty)
-                _buildInfoRow('Próxima vacuna', formatDate(pet.nextVaccineDate)),
+                _buildInfoRow(
+                    'Próxima vacuna', formatDate(pet.nextVaccineDate)),
               if (pet.vaccineType.isNotEmpty)
-                _buildInfoRow('Tipo de vacuna', pet.vaccineType),
+                _buildInfoRow('Tipo de vacuna', pdfSafeText(pet.vaccineType)),
               if (vaccineCardImage != null) ...[
                 pw.SizedBox(height: 10),
                 pw.Header(level: 2, text: 'Carnet de vacunación'),
@@ -77,8 +144,6 @@ class PDFService {
               ],
               pw.SizedBox(height: 20),
             ],
-
-            // Desparasitación
             if (pet.lastDewormingDate.isNotEmpty ||
                 pet.nextDewormingDate.isNotEmpty ||
                 pet.dewormingProduct.isNotEmpty) ...[
@@ -90,49 +155,56 @@ class PDFService {
                 _buildInfoRow('Próxima desparasitación',
                     formatDate(pet.nextDewormingDate)),
               if (pet.dewormingProduct.isNotEmpty)
-                _buildInfoRow('Producto', pet.dewormingProduct),
+                _buildInfoRow(
+                    'Producto', pdfSafeText(pet.dewormingProduct)),
               pw.SizedBox(height: 20),
             ],
-
-            // Historial Médico
             if (pet.medicalHistory.isNotEmpty) ...[
               pw.Header(level: 1, text: 'Historial Médico'),
-              ...pet.medicalHistory.map((entry) => pw.Padding(
-                    padding: const pw.EdgeInsets.only(bottom: 8),
-                    child: pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Text(
-                          formatDateTime(entry.date),
-                          style: const pw.TextStyle(fontSize: 10),
-                        ),
-                        pw.Text(entry.text),
-                      ],
-                    ),
-                  )),
+              ...pet.medicalHistory.map(
+                (entry) => pw.Padding(
+                  padding: const pw.EdgeInsets.only(bottom: 8),
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Text(
+                        formatDateTime(entry.date),
+                        style: const pw.TextStyle(fontSize: 10),
+                      ),
+                      pw.Text(pdfSafeText(entry.text)),
+                    ],
+                  ),
+                ),
+              ),
               pw.SizedBox(height: 20),
             ],
-
-            // Contacto de Emergencia
             if (pet.emergencyContact.name.isNotEmpty ||
                 pet.emergencyContact.phone.isNotEmpty ||
                 pet.emergencyContact.address.isNotEmpty) ...[
               pw.Header(level: 1, text: 'Contacto de Emergencia'),
               if (pet.emergencyContact.name.isNotEmpty)
-                _buildInfoRow('Nombre', pet.emergencyContact.name),
+                _buildInfoRow(
+                    'Nombre', pdfSafeText(pet.emergencyContact.name)),
               if (pet.emergencyContact.phone.isNotEmpty)
-                _buildInfoRow('Teléfono', pet.emergencyContact.phone),
+                _buildInfoRow(
+                    'Teléfono', pdfSafeText(pet.emergencyContact.phone)),
               if (pet.emergencyContact.address.isNotEmpty)
-                _buildInfoRow('Dirección', pet.emergencyContact.address),
+                _buildInfoRow(
+                    'Dirección', pdfSafeText(pet.emergencyContact.address)),
             ],
           ];
         },
       ),
     );
 
-    // Abre la vista previa nativa (imprimir / guardar / compartir).
-    // Funciona en Android, iOS, Windows, macOS y Web.
-    final bytes = await pdf.save();
+    return pdf.save();
+  }
+
+  Future<void> generatePetPDF(
+    Pet pet, {
+    MediaStorageService? media,
+  }) async {
+    final bytes = await buildPetPdfBytes(pet, media: media);
     final safeName = pet.name.isNotEmpty
         ? pet.name.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')
         : 'mascota';
@@ -161,4 +233,3 @@ class PDFService {
     );
   }
 }
-

@@ -1,7 +1,7 @@
 # Ficha Pet v2.1 — Especificación de Diseño: Seguridad, Offline-First + SQLite Sync, Capacidades Nativas Android/iOS y Preparación para Tiendas
 
 **Fecha:** 2026-11-30  
-**Estado:** Pendiente de aprobación del usuario  
+**Estado:** Aprobado  
 **Identificador de aplicación:** `com.fichapet.app`  
 **Alcance:** App móvil Flutter (Android e iOS) + Backend Node.js (`server/`)
 

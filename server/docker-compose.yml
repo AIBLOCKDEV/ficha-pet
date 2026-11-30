@@ -6,7 +6,9 @@ services:
     ports:
       - "3000:3000"
     environment:
+      - NODE_ENV=production
       - PORT=3000
-      - JWT_SECRET=${JWT_SECRET:-ficha_pet_production_secret_2026}
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET is required}
+      - CORS_ORIGIN=${CORS_ORIGIN:-}
     volumes:
       - ./data:/usr/src/app/data

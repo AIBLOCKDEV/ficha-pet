@@ -1,13 +1,14 @@
 {
   "name": "ficha-pet-server",
-  "version": "2.0.0",
-  "description": "Backend API REST, Base de Datos y Motor de Notificaciones Push para Ficha Pet",
+  "version": "2.1.0",
+  "description": "Backend API REST autenticado con SQLite WAL para Ficha Pet",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "init-db": "node server.js --init-only"
+    "init-db": "node server.js --init-only",
+    "test": "node --test test/*.test.js"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.0.0"
   }
 }

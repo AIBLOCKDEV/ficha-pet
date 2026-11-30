@@ -315,6 +315,12 @@ class PetProvider with ChangeNotifier {
       pushEnabled: _pushEnabled,
       forceDispatchAll: forceDispatchAll,
     );
+    await _notificationService.rescheduleAllForUser(
+      userId: userKey,
+      pets: _pets,
+      advanceDays: _advanceDays,
+      pushEnabled: _pushEnabled,
+    );
     if (triggered.isNotEmpty) {
       _latestTriggered = triggered;
     }
@@ -571,7 +577,7 @@ class PetProvider with ChangeNotifier {
 
   Future<void> deleteAllDataForUser(String userId) async {
     await _storageService.deleteUserData(userId);
-    await _notificationService.clearInbox(userId);
+    await _notificationService.clearUserNotifications(userId);
     if (_activeUserId == userId) {
       _pets = [];
       _syncState = SyncState();

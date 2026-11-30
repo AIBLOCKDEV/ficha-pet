@@ -3,10 +3,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ficha_pet/models/pet.dart';
+import 'package:ficha_pet/services/local_notification_adapter.dart';
 import 'package:ficha_pet/utils/date_utils.dart';
-
-import 'notification_bridge_stub.dart'
-    if (dart.library.js_interop) 'notification_bridge_web.dart';
 
 class PushNotificationItem {
   final String id;
@@ -18,7 +16,7 @@ class PushNotificationItem {
   final DateTime dueDate;
   final int daysLeft;
   final bool isOverdue;
-  final String cadenceLabel; // Ej.: 'Cada 2 días (Vencida)' o 'Anticipación (14 días)'
+  final String cadenceLabel;
   bool isRead;
 
   PushNotificationItem({
@@ -68,17 +66,197 @@ class PushNotificationItem {
       };
 }
 
+class PlannedOsNotification {
+  final int id;
+  final int? petId;
+  final String title;
+  final String body;
+  final DateTime scheduledLocal;
+
+  const PlannedOsNotification({
+    required this.id,
+    required this.petId,
+    required this.title,
+    required this.body,
+    required this.scheduledLocal,
+  });
+}
+
 class NotificationService {
   static const String _inboxPrefix = 'push_inbox_';
   static const String _lastSentPrefix = 'push_last_sent_';
+  static const int maxScheduledNotifications = 60;
+  static const int overdueRollingOccurrences = 10;
+  static const List<int> upcomingMilestones = [30, 21, 14, 7, 3, 2, 1, 0];
 
-  /// Solicita permiso de notificaciones push en el navegador / sistema.
-  Future<bool> requestPermission() => requestPlatformNotificationPermission();
+  final LocalNotificationGateway _gateway;
 
-  /// Evalúa todas las mascotas del usuario y dispara notificaciones push:
-  /// - Con anticipación (dentro de [advanceDays], ej. 30, 14, 7, 3, 1, 0 días).
-  /// - Si ya están vencidas (daysLeft < 0), sigue enviando cada 2 días
-  ///   hasta que se actualice la fecha de vacunación o desparasitación.
+  NotificationService({LocalNotificationGateway? gateway})
+      : _gateway = gateway ?? FlutterLocalNotificationAdapter();
+
+  Future<bool> requestPermission() => _gateway.requestPermission();
+
+  int _deterministicId(String key) {
+    var hash = 2166136261;
+    for (final codeUnit in key.codeUnits) {
+      hash ^= codeUnit;
+      hash = (hash * 16777619) & 0x7FFFFFFF;
+    }
+    return hash == 0 ? 1 : hash;
+  }
+
+  List<PlannedOsNotification> buildPlannedSchedule({
+    required List<Pet> pets,
+    required int advanceDays,
+    DateTime? nowOverride,
+  }) {
+    final now = nowOverride ?? DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final planned = <PlannedOsNotification>[];
+
+    void addEvent({
+      required Pet pet,
+      required String rawDate,
+      required String eventType,
+      required String detail,
+    }) {
+      if (rawDate.isEmpty) return;
+      final parsed = DateTime.tryParse(rawDate);
+      if (parsed == null) return;
+      final dueDay = DateTime(parsed.year, parsed.month, parsed.day);
+      final daysLeft = dueDay.difference(today).inDays;
+
+      final petName = pet.name.isNotEmpty ? pet.name : 'tu mascota';
+      final detailSuffix = detail.isNotEmpty ? ' ($detail)' : '';
+
+      if (daysLeft < 0) {
+        final todayNineAm = DateTime(today.year, today.month, today.day, 9, 0);
+        final firstTrigger = todayNineAm.isAfter(now)
+            ? todayNineAm
+            : todayNineAm.add(const Duration(days: 1));
+
+        for (var i = 0; i < overdueRollingOccurrences; i++) {
+          final trigger = firstTrigger.add(Duration(days: i * 2));
+          final overdueDaysAtTrigger = trigger.difference(dueDay).inDays;
+          final id = _deterministicId(
+            '${pet.id ?? petName}_${eventType}_${rawDate}_overdue_$i',
+          );
+          planned.add(
+            PlannedOsNotification(
+              id: id,
+              petId: pet.id,
+              title: '¡$eventType vencida! · $petName',
+              body:
+                  '$eventType$detailSuffix venció el ${formatDate(rawDate)} (hace $overdueDaysAtTrigger días). Recuerda actualizar su fecha.',
+              scheduledLocal: trigger,
+            ),
+          );
+        }
+      } else {
+        for (final milestone in upcomingMilestones) {
+          if (milestone > advanceDays) continue;
+          final triggerDay = dueDay.subtract(Duration(days: milestone));
+          final trigger = DateTime(
+            triggerDay.year,
+            triggerDay.month,
+            triggerDay.day,
+            9,
+            0,
+          );
+          if (!trigger.isAfter(now)) continue;
+
+          final id = _deterministicId(
+            '${pet.id ?? petName}_${eventType}_${rawDate}_m_$milestone',
+          );
+          final title = milestone == 0
+              ? '¡Hoy toca $eventType para $petName!'
+              : 'Recordatorio anticipado · $eventType ($petName)';
+          final body = milestone == 0
+              ? 'Hoy (${formatDate(rawDate)}) corresponde la $eventType$detailSuffix de $petName.'
+              : 'Faltan $milestone ${milestone == 1 ? "día" : "días"} para la $eventType$detailSuffix de $petName (${formatDate(rawDate)}).';
+          planned.add(
+            PlannedOsNotification(
+              id: id,
+              petId: pet.id,
+              title: title,
+              body: body,
+              scheduledLocal: trigger,
+            ),
+          );
+        }
+      }
+    }
+
+    for (final pet in pets) {
+      addEvent(
+        pet: pet,
+        rawDate: pet.nextVaccineDate,
+        eventType: 'Vacuna',
+        detail: pet.vaccineType,
+      );
+      addEvent(
+        pet: pet,
+        rawDate: pet.nextDewormingDate,
+        eventType: 'Desparasitación',
+        detail: pet.dewormingProduct,
+      );
+    }
+
+    planned.sort((a, b) => a.scheduledLocal.compareTo(b.scheduledLocal));
+    if (planned.length > maxScheduledNotifications) {
+      return planned.sublist(0, maxScheduledNotifications);
+    }
+    return planned;
+  }
+
+  Future<int> rescheduleAllForUser({
+    required String userId,
+    required List<Pet> pets,
+    required int advanceDays,
+    required bool pushEnabled,
+  }) async {
+    await _gateway.cancelAll();
+    if (!pushEnabled || userId.isEmpty) {
+      return 0;
+    }
+
+    final planned = buildPlannedSchedule(
+      pets: pets,
+      advanceDays: advanceDays,
+    );
+    for (final item in planned) {
+      await _gateway.zonedSchedule(
+        id: item.id,
+        title: item.title,
+        body: item.body,
+        scheduledLocal: item.scheduledLocal,
+        payload: item.petId?.toString(),
+      );
+    }
+    return planned.length;
+  }
+
+  Future<void> clearUserNotifications(String userId) async {
+    await _gateway.cancelAll();
+    await clearInbox(userId);
+  }
+
+  Future<List<PushNotificationItem>> triggerTestPushNow({
+    required String userId,
+    required List<Pet> pets,
+    required int advanceDays,
+    required bool pushEnabled,
+  }) async {
+    await requestPermission();
+    return evaluateAndDispatch(
+      userId: userId,
+      pets: pets,
+      advanceDays: advanceDays,
+      pushEnabled: pushEnabled,
+      forceDispatchAll: true,
+    );
+  }
+
   Future<List<PushNotificationItem>> evaluateAndDispatch({
     required String userId,
     required List<Pet> pets,
@@ -105,7 +283,6 @@ class NotificationService {
       final dueDay = DateTime(parsed.year, parsed.month, parsed.day);
       final daysLeft = dueDay.difference(today).inDays;
 
-      // Fuera de la ventana de anticipación
       if (daysLeft > advanceDays) return;
 
       final isOverdue = daysLeft < 0;
@@ -125,12 +302,8 @@ class NotificationService {
         } else {
           final daysSinceLastSent = today.difference(lastSentDay).inDays;
           if (isOverdue) {
-            // REGLA CLAVE: Si la vacuna/desparasitación está vencida,
-            // seguir enviando notificación push cada 2 días.
             shouldSend = daysSinceLastSent >= 2;
           } else {
-            // Con anticipación: enviar en hitos (30, 14, 7, 3, 2, 1, 0 días)
-            // si aún no se envió hoy.
             const milestones = {30, 21, 14, 7, 3, 2, 1, 0};
             shouldSend =
                 daysSinceLastSent >= 1 && milestones.contains(daysLeft);
@@ -185,7 +358,12 @@ class NotificationService {
       newlyTriggered.add(item);
 
       if (pushEnabled) {
-        await showPlatformNotification(title: title, body: body);
+        await _gateway.showImmediate(
+          id: _deterministicId('${userId}_${pet.id ?? petName}_$eventType'),
+          title: title,
+          body: body,
+          payload: pet.id?.toString(),
+        );
       }
     }
 
@@ -205,7 +383,6 @@ class NotificationService {
     }
 
     if (newlyTriggered.isNotEmpty) {
-      // Conservar máximo 50 notificaciones en bandeja
       final trimmed = inbox.take(50).toList();
       await saveInbox(userId, trimmed);
     }
@@ -213,8 +390,6 @@ class NotificationService {
     return newlyTriggered;
   }
 
-  /// Construye la programación futura de notificaciones (incluyendo el ciclo
-  /// cada 2 días para vacunas vencidas) para mostrarla en el Centro Push.
   List<PushNotificationItem> buildSchedulePreview({
     required List<Pet> pets,
     required int advanceDays,

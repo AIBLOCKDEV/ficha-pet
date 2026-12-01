@@ -52,10 +52,12 @@ function parseJsonBody(req, maxBodyBytes) {
   });
 }
 
-function getClientIp(req) {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim()) {
-    return fwd.split(',')[0].trim();
+function getClientIp(req, { trustProxy = false } = {}) {
+  if (trustProxy) {
+    const fwd = req.headers['x-forwarded-for'];
+    if (typeof fwd === 'string' && fwd.trim()) {
+      return fwd.split(',')[0].trim();
+    }
   }
   return req.socket?.remoteAddress || 'unknown';
 }
@@ -65,6 +67,7 @@ function createApp({
   jwtSecret,
   corsOrigin = process.env.CORS_ORIGIN || '',
   maxBodyBytes = 15 * 1024 * 1024,
+  trustProxy = process.env.TRUST_PROXY === 'true',
   rateLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 20 }),
 } = {}) {
   if (!store || !jwtSecret) {
@@ -121,7 +124,7 @@ function createApp({
       }
 
       if (req.method === 'POST' && pathname === '/api/auth/register') {
-        if (!rateLimiter(`auth:${getClientIp(req)}`)) {
+        if (!rateLimiter(`auth:${getClientIp(req, { trustProxy })}`)) {
           throw new HttpError(429, 'Demasiados intentos; espera unos minutos');
         }
         const body = await parseJsonBody(req, maxBodyBytes);
@@ -153,7 +156,7 @@ function createApp({
       }
 
       if (req.method === 'POST' && pathname === '/api/auth/login') {
-        if (!rateLimiter(`auth:${getClientIp(req)}`)) {
+        if (!rateLimiter(`auth:${getClientIp(req, { trustProxy })}`)) {
           throw new HttpError(429, 'Demasiados intentos; espera unos minutos');
         }
         const body = await parseJsonBody(req, maxBodyBytes);
@@ -210,7 +213,7 @@ function createApp({
         if (user.role !== 'vet') {
           throw new HttpError(403, 'Solo cuentas de veterinario pueden vincular pacientes');
         }
-        if (!rateLimiter(`vetlink:${user.id}:${getClientIp(req)}`)) {
+        if (!rateLimiter(`vetlink:${user.id}:${getClientIp(req, { trustProxy })}`)) {
           throw new HttpError(429, 'Demasiados intentos de vinculación');
         }
         const body = await parseJsonBody(req, maxBodyBytes);

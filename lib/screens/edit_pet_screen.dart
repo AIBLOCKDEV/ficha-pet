@@ -184,6 +184,7 @@ class _EditPetScreenState extends State<EditPetScreen> {
         id: _currentPet?.id,
         ownerId: _currentPet?.ownerId ?? '',
         linkedVetIds: List.of(_currentPet?.linkedVetIds ?? []),
+        shareCode: _currentPet?.shareCode,
         name: _nameController.text.trim(),
         type: _selectedType,
         birthday: _birthdayController.text,
@@ -211,6 +212,9 @@ class _EditPetScreenState extends State<EditPetScreen> {
           phone: _emergencyPhoneController.text.trim(),
           address: _emergencyAddressController.text.trim(),
         ),
+        ownerUpdatedAt: _currentPet?.ownerUpdatedAt ?? '',
+        clinicalUpdatedAt: _currentPet?.clinicalUpdatedAt ?? '',
+        updatedAt: _currentPet?.updatedAt ?? '',
       );
 
       if (_isEditing && _currentPet != null) {

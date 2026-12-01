@@ -270,4 +270,92 @@ void main() {
     expect(find.textContaining('Sesión expirada'), findsOneWidget);
     expect(find.text('Reautenticar'), findsOneWidget);
   });
+
+  testWidgets('EditPetScreen preserves existing shareCode when owner edits and saves a pet', (tester) async {
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    final api = ApiService(
+      client: MockClient((req) async {
+        if (req.url.path.endsWith('/pets/sync')) {
+          return http.Response(
+            json.encode({
+              'pets': [],
+              'activePetIds': [8801],
+              'deletedIds': [],
+            }),
+            200,
+          );
+        }
+        if (req.method == 'PUT') {
+          final body = json.decode(req.body) as Map<String, dynamic>;
+          return http.Response(json.encode({'pet': body['pet']}), 200);
+        }
+        return http.Response(
+          json.encode({'pet': Pet.empty().copyWith(id: 8801).toJson()}),
+          200,
+        );
+      }),
+      sessionStorage: session,
+    );
+    final media = MediaStorageService(baseDirProvider: () async => tempDir);
+    final storage = StorageService(
+      baseDirProvider: () async => tempDir,
+      mediaStorage: media,
+    );
+
+    const ownerUser = AppUser(
+      id: 'usr_owner',
+      name: 'Carlos',
+      email: 'carlos@test.com',
+      role: 'owner',
+      createdAt: '2026-11-30T10:00:00.000Z',
+    );
+    final existingPet = Pet.empty().copyWith(
+      id: 8801,
+      ownerId: 'usr_owner',
+      shareCode: 'FP-KEEPME12',
+      name: 'Luna',
+      type: 'dog',
+      gender: 'female',
+      chip: 'yes',
+      breed: 'Mestizo',
+    );
+    await storage.savePets('usr_owner', [existingPet]);
+
+    final auth = AuthProvider(apiService: api, sessionStorage: session);
+    final petProvider = PetProvider(
+      storageService: storage,
+      mediaStorage: media,
+      apiService: api,
+    );
+    await petProvider.setActiveUser(ownerUser);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: auth),
+          ChangeNotifierProvider<PetProvider>.value(value: petProvider),
+        ],
+        child: const MaterialApp(
+          home: EditPetScreen(petId: 8801),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Nombre de la mascota *'),
+      'Luna Editada',
+    );
+    final saveButton = find.widgetWithText(ElevatedButton, 'Guardar');
+    await tester.scrollUntilVisible(
+      saveButton,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(saveButton);
+    await tester.pumpAndSettle();
+
+    expect(petProvider.pets.first.name, 'Luna Editada');
+    expect(petProvider.pets.first.shareCode, 'FP-KEEPME12');
+  });
 }

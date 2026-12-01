@@ -7,7 +7,11 @@ const { createApp } = require('../app');
 
 const TEST_SECRET = 'test_jwt_secret_for_ficha_pet_integration_suite_2026';
 
-async function startTestServer({ maxBodyBytes = 15 * 1024 * 1024, rateMax = 20 } = {}) {
+async function startTestServer({
+  maxBodyBytes = 15 * 1024 * 1024,
+  rateMax = 20,
+  trustProxy = false,
+} = {}) {
   const db = openDatabase(':memory:');
   const store = new DbStore(db);
   const server = createApp({
@@ -15,6 +19,7 @@ async function startTestServer({ maxBodyBytes = 15 * 1024 * 1024, rateMax = 20 }
     jwtSecret: TEST_SECRET,
     corsOrigin: 'https://fichapet.com',
     maxBodyBytes,
+    trustProxy,
     rateLimiter: createRateLimiter({ windowMs: 15 * 60 * 1000, max: rateMax }),
   });
 
@@ -32,8 +37,8 @@ async function startTestServer({ maxBodyBytes = 15 * 1024 * 1024, rateMax = 20 }
   };
 }
 
-async function reqJson(baseUrl, method, route, { token, body } = {}) {
-  const headers = { 'Content-Type': 'application/json' };
+async function reqJson(baseUrl, method, route, { token, body, headers: extraHeaders } = {}) {
+  const headers = { 'Content-Type': 'application/json', ...(extraHeaders || {}) };
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(`${baseUrl}${route}`, {
     method,
@@ -280,5 +285,41 @@ test('payload > maxBodyBytes returns 413 and malformed JSON returns 400', async 
     assert.equal(badRes.status, 400);
   } finally {
     await srv.close();
+  }
+});
+
+test('rate limiter ignores spoofed X-Forwarded-For unless trustProxy is enabled', async () => {
+  const srvDirect = await startTestServer({ rateMax: 2 });
+  try {
+    const r1 = await reqJson(srvDirect.baseUrl, 'POST', '/api/auth/login', {
+      headers: { 'X-Forwarded-For': '1.1.1.1' },
+      body: { email: 'nobody@test.com', password: 'wrongpass' },
+    });
+    const r2 = await reqJson(srvDirect.baseUrl, 'POST', '/api/auth/login', {
+      headers: { 'X-Forwarded-For': '2.2.2.2' },
+      body: { email: 'nobody@test.com', password: 'wrongpass' },
+    });
+    const r3 = await reqJson(srvDirect.baseUrl, 'POST', '/api/auth/login', {
+      headers: { 'X-Forwarded-For': '3.3.3.3' },
+      body: { email: 'nobody@test.com', password: 'wrongpass' },
+    });
+    assert.equal(r1.status, 401);
+    assert.equal(r2.status, 401);
+    assert.equal(r3.status, 429);
+  } finally {
+    await srvDirect.close();
+  }
+
+  const srvProxy = await startTestServer({ rateMax: 2, trustProxy: true });
+  try {
+    for (const ip of ['10.0.0.1', '10.0.0.2', '10.0.0.3']) {
+      const r = await reqJson(srvProxy.baseUrl, 'POST', '/api/auth/login', {
+        headers: { 'X-Forwarded-For': ip },
+        body: { email: 'nobody@test.com', password: 'wrongpass' },
+      });
+      assert.equal(r.status, 401);
+    }
+  } finally {
+    await srvProxy.close();
   }
 });

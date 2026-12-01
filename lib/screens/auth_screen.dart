@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:ficha_pet/providers/auth_provider.dart';
 import 'package:ficha_pet/screens/legal_privacy_screen.dart';
 import 'package:ficha_pet/utils/app_config.dart';
+import 'package:ficha_pet/widgets/server_config_dialog.dart';
 
 class AuthScreen extends StatefulWidget {
   final bool? showDevControls;
@@ -344,6 +345,19 @@ class _AuthScreenState extends State<AuthScreen> {
                                       Icons.medical_services_rounded),
                                   label: const Text(
                                       'Acceso rápido · Veterinario (Demo)'),
+                                ),
+                                const SizedBox(height: 6),
+                                TextButton.icon(
+                                  onPressed: auth.isBusy
+                                      ? null
+                                      : () => openServerConfigDialog(context),
+                                  icon: Icon(
+                                    auth.isServerConnected
+                                        ? Icons.cloud_done_rounded
+                                        : Icons.dns_rounded,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Configurar servidor'),
                                 ),
                               ],
                               const SizedBox(height: 10),

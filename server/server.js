@@ -29,6 +29,12 @@ const server = createApp({
   corsOrigin: process.env.CORS_ORIGIN || '',
 });
 
+server.on('request', (req, res) => {
+  res.on('finish', () => {
+    console.log(`[API] ${req.method} ${req.url} -> ${res.statusCode} (${req.socket?.remoteAddress || 'unknown'})`);
+  });
+});
+
 server.listen(PORT, HOST, () => {
   console.log(
     `[Ficha Pet Server] API v2.1 (SQLite WAL) escuchando en http://${HOST}:${PORT}/api`

@@ -24,6 +24,7 @@ void main() {
     expect(plist, contains('NSPhotoLibraryUsageDescription'));
     expect(plist, contains('NSPhotoLibraryAddUsageDescription'));
     expect(plist, contains('NSAllowsLocalNetworking'));
+    expect(plist, contains('NSLocalNetworkUsageDescription'));
     expect(plist, contains('<string>tel</string>'));
 
     final privacy = File('ios/Runner/PrivacyInfo.xcprivacy');

@@ -80,6 +80,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Política de Privacidad'), findsOneWidget);
+    expect(find.text('Configurar servidor'), findsNothing);
     expect(find.textContaining('Demo'), findsNothing);
 
     await tester.enterText(find.byType(TextFormField).first, 'ana@test.com');
@@ -357,5 +358,26 @@ void main() {
 
     expect(petProvider.pets.first.name, 'Luna Editada');
     expect(petProvider.pets.first.shareCode, 'FP-KEEPME12');
+  });
+
+  testWidgets('AuthScreen shows server configuration button when showDevControls is true', (tester) async {
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    final api = ApiService(
+      client: MockClient((_) async => http.Response('{"status":"ok"}', 200)),
+      sessionStorage: session,
+    );
+    final auth = AuthProvider(apiService: api, sessionStorage: session);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AuthProvider>.value(
+        value: auth,
+        child: const MaterialApp(
+          home: AuthScreen(showDevControls: true),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Configurar servidor'), findsOneWidget);
   });
 }

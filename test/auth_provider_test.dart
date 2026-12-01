@@ -217,4 +217,27 @@ void main() {
     expect(await session.readToken(), isNull);
     expect(await session.verifyOfflinePassword('usr_303', 'Password123'), isFalse);
   });
+
+  test('loginDemo and loginDemoVet fall back cleanly to offline DEV demo session when server is unreachable', () async {
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    final offlineClient = MockClient((_) async {
+      throw const SocketException('Network unreachable');
+    });
+    final api = ApiService(client: offlineClient, sessionStorage: session);
+    final auth = AuthProvider(apiService: api, sessionStorage: session);
+
+    final owner = await auth.loginDemo();
+    expect(auth.isAuthenticated, isTrue);
+    expect(auth.isServerConnected, isFalse);
+    expect(owner.role, 'owner');
+    expect(owner.email, 'demo@fichapet.app');
+
+    await auth.logout();
+
+    final vet = await auth.loginDemoVet();
+    expect(auth.isAuthenticated, isTrue);
+    expect(auth.isServerConnected, isFalse);
+    expect(vet.role, 'vet');
+    expect(vet.email, 'vet@fichapet.app');
+  });
 }

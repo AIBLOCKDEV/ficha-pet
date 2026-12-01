@@ -278,43 +278,142 @@ class AuthProvider with ChangeNotifier {
     return res.data!.user;
   }
 
+  Future<String> currentServerUrl() => _apiService.getBaseUrl();
+
+  Future<void> setServerUrl(String url) => _apiService.setBaseUrl(url);
+
+  Future<bool> testServerConnection() async {
+    final ok = await _apiService.checkServerHealth();
+    _isServerConnected = ok;
+    notifyListeners();
+    return ok;
+  }
+
   Future<AppUser> loginDemo() async {
-    if (!AppConfig.devMode) {
-      throw StateError('Acceso demo deshabilitado en producción');
-    }
-    const demoEmail = 'demo@fichapet.app';
-    const demoPass = 'Demo12345';
-    try {
-      return await login(email: demoEmail, password: demoPass);
-    } catch (_) {
-      return register(
-        name: 'Usuario Demo',
-        email: demoEmail,
-        password: demoPass,
-        phone: '+56 9 5551 2345',
-        role: 'owner',
-      );
-    }
+    return _loginOrRegisterDevDemo(
+      offlineId: 'usr_demo_local_owner',
+      name: 'Usuario Demo',
+      email: 'demo@fichapet.app',
+      password: 'Demo12345',
+      phone: '+56 9 5551 2345',
+      role: 'owner',
+    );
   }
 
   Future<AppUser> loginDemoVet() async {
+    return _loginOrRegisterDevDemo(
+      offlineId: 'usr_demo_local_vet',
+      name: 'Dra. Sofía Vet',
+      email: 'vet@fichapet.app',
+      password: 'Vet123456',
+      phone: '+56 9 8880 1122',
+      role: 'vet',
+      clinicName: 'Clínica Veterinaria Ficha Pet',
+    );
+  }
+
+  Future<AppUser> _loginOrRegisterDevDemo({
+    required String offlineId,
+    required String name,
+    required String email,
+    required String password,
+    required String phone,
+    required String role,
+    String clinicName = '',
+  }) async {
     if (!AppConfig.devMode) {
       throw StateError('Acceso demo deshabilitado en producción');
     }
-    const vetEmail = 'vet@fichapet.app';
-    const vetPass = 'Vet123456';
+
+    _isBusy = true;
+    notifyListeners();
     try {
-      return await login(email: vetEmail, password: vetPass);
-    } catch (_) {
-      return register(
-        name: 'Dra. Sofía Vet',
-        email: vetEmail,
-        password: vetPass,
-        phone: '+56 9 8880 1122',
-        role: 'vet',
-        clinicName: 'Clínica Veterinaria Ficha Pet',
+      final prefs = await SharedPreferences.getInstance();
+      final users = await _loadAllUsers(prefs);
+
+      final loginRes = await _apiService.loginRemote(
+        email: email,
+        password: password,
       );
+      if (loginRes.isOk && loginRes.data != null) {
+        return await _persistAuthenticatedUser(
+          prefs,
+          users,
+          loginRes.data!.user,
+          password,
+        );
+      }
+
+      if (!loginRes.isNetworkError) {
+        final regRes = await _apiService.registerRemote(
+          name: name,
+          email: email,
+          password: password,
+          phone: phone,
+          role: role,
+          clinicName: clinicName,
+        );
+        if (regRes.isOk && regRes.data != null) {
+          return await _persistAuthenticatedUser(
+            prefs,
+            users,
+            regRes.data!.user,
+            password,
+          );
+        }
+      }
+
+      // En DEV_MODE permitimos probar el flujo demo aunque el servidor local
+      // aún no sea alcanzable desde el teléfono.
+      _isServerConnected = false;
+      _needsReauth = false;
+      AppUser? cached;
+      for (final u in users) {
+        if (u.email.toLowerCase() == email) {
+          cached = u;
+          break;
+        }
+      }
+      final demoUser = cached ??
+          AppUser(
+            id: offlineId,
+            name: name,
+            email: email,
+            phone: phone,
+            role: role,
+            clinicName: clinicName,
+            createdAt: DateTime.now().toIso8601String(),
+          );
+      if (cached == null) {
+        users.add(demoUser);
+        await _saveAllUsers(prefs, users);
+      }
+      await _sessionStorage.saveActiveUserId(demoUser.id);
+      _currentUser = demoUser;
+      return demoUser;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
     }
+  }
+
+  Future<AppUser> _persistAuthenticatedUser(
+    SharedPreferences prefs,
+    List<AppUser> users,
+    AppUser user,
+    String password,
+  ) async {
+    _isServerConnected = true;
+    _needsReauth = false;
+    users.removeWhere(
+      (u) => u.id == user.id || u.email.toLowerCase() == user.email.toLowerCase(),
+    );
+    users.add(user);
+    await _saveAllUsers(prefs, users);
+    await _sessionStorage.saveActiveUserId(user.id);
+    await _sessionStorage.saveOfflineVerifier(user.id, password);
+    _currentUser = user;
+    return user;
   }
 
   Future<void> updateProfile({

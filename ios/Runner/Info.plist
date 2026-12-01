@@ -35,6 +35,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Ficha Pet necesita acceso a tu red local cuando utilizas un servidor local de sincronización en Wi-Fi.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Ficha Pet necesita acceso a la cámara para fotografiar a tu mascota, su carnet de vacunación y escanear códigos QR clínicos.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

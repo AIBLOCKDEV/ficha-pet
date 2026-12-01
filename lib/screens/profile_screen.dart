@@ -4,9 +4,9 @@ import 'package:provider/provider.dart';
 import 'package:ficha_pet/providers/auth_provider.dart';
 import 'package:ficha_pet/providers/pet_provider.dart';
 import 'package:ficha_pet/screens/legal_privacy_screen.dart';
-import 'package:ficha_pet/services/api_service.dart';
 import 'package:ficha_pet/utils/app_config.dart';
 import 'package:ficha_pet/utils/app_theme.dart';
+import 'package:ficha_pet/widgets/server_config_dialog.dart';
 
 class ProfileScreen extends StatelessWidget {
   final bool? showDevControls;
@@ -29,35 +29,6 @@ class ProfileScreen extends StatelessWidget {
         name: res.name.trim(),
         phone: res.phone.trim(),
       );
-    }
-  }
-
-  Future<void> _serverConfigDialog(BuildContext context) async {
-    final api = ApiService();
-    final currentUrl = await api.getBaseUrl();
-    if (!context.mounted) return;
-
-    final updatedUrl = await showDialog<String>(
-      context: context,
-      builder: (_) => _ServerConfigDialog(initialUrl: currentUrl),
-    );
-    if (updatedUrl == null || !context.mounted) return;
-    try {
-      await api.setBaseUrl(updatedUrl);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            behavior: SnackBarBehavior.floating,
-            content: Text('URL del servidor actualizada'),
-          ),
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$e'.replaceFirst('Bad state: ', ''))),
-        );
-      }
     }
   }
 
@@ -323,7 +294,7 @@ class ProfileScreen extends StatelessWidget {
                       ? 'Sincronización con servidor activa (DEV)'
                       : 'Modo local activo (DEV)'),
                   trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => _serverConfigDialog(context),
+                  onTap: () => openServerConfigDialog(context),
                 ),
                 const Divider(height: 1),
               ],
@@ -501,67 +472,6 @@ class _EditProfileDialogState extends State<_EditProfileDialog> {
             context,
             (name: _nameController.text, phone: _phoneController.text),
           ),
-          child: const Text('Guardar'),
-        ),
-      ],
-    );
-  }
-}
-
-class _ServerConfigDialog extends StatefulWidget {
-  final String initialUrl;
-
-  const _ServerConfigDialog({required this.initialUrl});
-
-  @override
-  State<_ServerConfigDialog> createState() => _ServerConfigDialogState();
-}
-
-class _ServerConfigDialogState extends State<_ServerConfigDialog> {
-  late final TextEditingController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(text: widget.initialUrl);
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Servidor Backend y Base de Datos'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'URL de la API REST para sincronizar usuarios y mascotas en desarrollo:',
-            style: TextStyle(fontSize: 13),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _controller,
-            decoration: const InputDecoration(
-              labelText: 'URL del Servidor API',
-              prefixIcon: Icon(Icons.dns_rounded),
-              hintText: 'http://192.168.1.X:3000/api',
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancelar'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, _controller.text),
           child: const Text('Guardar'),
         ),
       ],

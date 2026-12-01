@@ -1,7 +1,7 @@
 {
   "name": "ficha-pet-server",
   "version": "2.1.0",
-  "description": "Backend API REST autenticado con SQLite WAL para Ficha Pet",
+  "description": "API REST autenticada para Ficha Pet con Node.js 22+, SQLite WAL, RBAC dueño/veterinario, sincronización delta y Docker.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

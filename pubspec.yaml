@@ -1,5 +1,8 @@
 name: ficha_pet
-description: Aplicación multiplataforma para gestión de salud y recordatorios de mascotas
+description: >-
+  Aplicación multiplataforma Flutter para gestión clínica integral de mascotas,
+  carnet de vacunación, escáner QR veterinario, exportación PDF offline y
+  recordatorios locales de salud.
 publish_to: 'none'
 version: 2.1.0+3
 

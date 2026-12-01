@@ -5,9 +5,11 @@
 *.swp
 .DS_Store
 .atom/
+.build/
 .buildlog/
 .history
 .svn/
+.swiftpm/
 migrate_working_dir/
 
 # IDE & Editors
@@ -42,9 +44,13 @@ app.*.map.json
 *.keystore
 *.jks
 
+# Generated plugin registrants
+android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+ios/Runner/GeneratedPluginRegistrant.*
+
 # Server runtime DB & secrets
 /server/data/*.json
-/server/data/*.sqlite
-/server/data/*.db
+/server/data/*.sqlite*
+/server/data/.dev_jwt_secret
 /server/.env
 /server/node_modules/

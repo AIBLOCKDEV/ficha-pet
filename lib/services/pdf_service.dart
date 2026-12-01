@@ -91,7 +91,7 @@ class PDFService {
               level: 0,
               child: pw.Text(
                 'Ficha Pet - ${safePetName.isNotEmpty ? safePetName : "Mascota"}',
-                style: pw.TextStyle(
+                style: const pw.TextStyle(
                   fontSize: 24,
                   fontWeight: pw.FontWeight.bold,
                 ),
@@ -224,7 +224,7 @@ class PDFService {
             width: 120,
             child: pw.Text(
               label,
-              style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
+              style: const pw.TextStyle(fontWeight: pw.FontWeight.bold),
             ),
           ),
           pw.Expanded(child: pw.Text(value)),

@@ -159,6 +159,11 @@ class PDFService {
                     'Producto', pdfSafeText(pet.dewormingProduct)),
               pw.SizedBox(height: 20),
             ],
+            if (pet.prescriptions.isNotEmpty) ...[
+              pw.Header(level: 1, text: 'Récipes e Indicaciones Veterinarias'),
+              ...pet.prescriptions.expand((rx) => _buildPrescriptionBlocks(rx)),
+              pw.SizedBox(height: 16),
+            ],
             if (pet.medicalHistory.isNotEmpty) ...[
               pw.Header(level: 1, text: 'Historial Médico'),
               ...pet.medicalHistory.map(
@@ -198,6 +203,158 @@ class PDFService {
     );
 
     return pdf.save();
+  }
+
+  Future<Uint8List> buildPrescriptionPdfBytes(
+    Pet pet,
+    Prescription rx,
+  ) async {
+    final unicodeTheme = await _loadUnicodeTheme();
+    final pdf = pw.Document(theme: unicodeTheme);
+    final safePetName = pdfSafeText(pet.name);
+    final clinicTitle = pdfSafeText(
+      rx.clinicName.isNotEmpty ? rx.clinicName : 'Ficha Pet · Récipe Veterinario',
+    );
+    final vetTitle = pdfSafeText(
+      rx.vetName.isNotEmpty ? rx.vetName : 'Médico Veterinario',
+    );
+
+    pdf.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.all(32),
+        build: (pw.Context context) {
+          return [
+            pw.Header(
+              level: 0,
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Text(
+                    clinicTitle,
+                    style: const pw.TextStyle(
+                      fontSize: 20,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                  pw.SizedBox(height: 4),
+                  pw.Text(
+                    'Dr./Dra. $vetTitle · Fecha: ${formatDateTime(rx.createdAt)}',
+                    style: const pw.TextStyle(fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+            pw.SizedBox(height: 12),
+            _buildInfoRow(
+              'Paciente',
+              '${safePetName.isNotEmpty ? safePetName : "Mascota"} (${petTypeLabel(pet.type)}${pet.breed.isNotEmpty ? " · ${pdfSafeText(pet.breed)}" : ""})',
+            ),
+            if (pet.weight.isNotEmpty)
+              _buildInfoRow('Peso registrado', '${pdfSafeText(pet.weight)} kg'),
+            if (pet.shareCode.isNotEmpty)
+              _buildInfoRow('Código clínico', pdfSafeText(pet.shareCode)),
+            pw.SizedBox(height: 12),
+            ..._buildPrescriptionBlocks(rx),
+            pw.SizedBox(height: 28),
+            pw.Divider(),
+            pw.Text(
+              'Firma / Sello Veterinario: $vetTitle',
+              style: const pw.TextStyle(fontSize: 11),
+            ),
+          ];
+        },
+      ),
+    );
+
+    return pdf.save();
+  }
+
+  Future<void> exportPrescriptionPdf(Pet pet, Prescription rx) async {
+    final bytes = await buildPrescriptionPdfBytes(pet, rx);
+    final safeName = pet.name.isNotEmpty
+        ? pet.name.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')
+        : 'mascota';
+    await Printing.layoutPdf(
+      name: 'recipe_$safeName.pdf',
+      onLayout: (PdfPageFormat format) async => bytes,
+    );
+  }
+
+  List<pw.Widget> _buildPrescriptionBlocks(Prescription rx) {
+    final vetLine = [
+      if (rx.vetName.isNotEmpty) pdfSafeText(rx.vetName),
+      if (rx.clinicName.isNotEmpty) pdfSafeText(rx.clinicName),
+    ].join(' · ');
+
+    return [
+      pw.Container(
+        margin: const pw.EdgeInsets.only(bottom: 12),
+        padding: const pw.EdgeInsets.all(10),
+        decoration: pw.BoxDecoration(
+          border: pw.Border.all(color: PdfColors.grey400),
+          borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+        ),
+        child: pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Text(
+              'Diagnóstico: ${pdfSafeText(rx.diagnosis.isNotEmpty ? rx.diagnosis : "Indicaciones generales")}',
+              style: const pw.TextStyle(
+                fontSize: 12,
+                fontWeight: pw.FontWeight.bold,
+              ),
+            ),
+            if (vetLine.isNotEmpty || rx.createdAt.isNotEmpty)
+              pw.Text(
+                '${vetLine.isNotEmpty ? "$vetLine · " : ""}${formatDateTime(rx.createdAt)}',
+                style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700),
+              ),
+            pw.SizedBox(height: 6),
+            ...rx.items.map((item) {
+              final schedule = item.intervalHours > 0
+                  ? 'Cada ${item.intervalHours}h'
+                  : 'Según indicación';
+              final duration = item.durationDays > 0
+                  ? ' por ${item.durationDays} ${item.durationDays == 1 ? "día" : "días"}'
+                  : '';
+              final status = item.isActive ? '[Activo]' : '[Finalizado]';
+              final doseStr = item.dose.isNotEmpty ? ' — ${pdfSafeText(item.dose)}' : '';
+              return pw.Padding(
+                padding: const pw.EdgeInsets.only(bottom: 4),
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Text(
+                      '• ${pdfSafeText(item.medicine)}$doseStr ($schedule$duration) $status',
+                      style: const pw.TextStyle(fontSize: 11),
+                    ),
+                    if (item.notes.isNotEmpty)
+                      pw.Padding(
+                        padding: const pw.EdgeInsets.only(left: 10),
+                        child: pw.Text(
+                          pdfSafeText(item.notes),
+                          style: const pw.TextStyle(
+                            fontSize: 10,
+                            color: PdfColors.grey700,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            }),
+            if (rx.generalNotes.isNotEmpty) ...[
+              pw.SizedBox(height: 4),
+              pw.Text(
+                'Indicaciones: ${pdfSafeText(rx.generalNotes)}',
+                style: const pw.TextStyle(fontSize: 10),
+              ),
+            ],
+          ],
+        ),
+      ),
+    ];
   }
 
   Future<void> generatePetPDF(

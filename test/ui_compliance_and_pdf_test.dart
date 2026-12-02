@@ -380,4 +380,45 @@ void main() {
 
     expect(find.text('Configurar servidor'), findsOneWidget);
   });
+
+  test('PDFService includes prescriptions in buildPetPdfBytes and builds single-recipe PDF', () async {
+    final rx = Prescription(
+      id: 'rx_pdf_1',
+      vetId: 'usr_vet',
+      vetName: 'Dra. Gómez',
+      clinicName: 'Clínica Veterinaria Norte',
+      diagnosis: 'Otitis externa bacteriana',
+      generalNotes: 'Mantener el canal auditivo limpio y seco.',
+      items: [
+        PrescriptionItem(
+          id: 'item_1',
+          medicine: 'Otomax Gotas',
+          dose: '4 gotas',
+          intervalHours: 8,
+          durationDays: 10,
+          notes: 'Aplicar tras limpieza suave',
+          isActive: true,
+        ),
+      ],
+      createdAt: '2026-12-02T10:00:00Z',
+      updatedAt: '2026-12-02T10:00:00Z',
+    );
+    final petBase = Pet.empty().copyWith(
+      id: 901,
+      name: 'Toby',
+      type: 'dog',
+      breed: 'Beagle',
+    );
+    final petWithRx = petBase.copyWith(prescriptions: [rx]);
+
+    final service = PDFService();
+    final baseBytes = await service.buildPetPdfBytes(petBase);
+    final fullBytes = await service.buildPetPdfBytes(petWithRx);
+    final rxBytes = await service.buildPrescriptionPdfBytes(petWithRx, rx);
+
+    expect(fullBytes.length, greaterThan(baseBytes.length));
+    expect(String.fromCharCodes(fullBytes.take(5)), '%PDF-');
+    expect(rxBytes.length, greaterThan(500));
+    expect(String.fromCharCodes(rxBytes.take(5)), '%PDF-');
+  });
 }

@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:ficha_pet/models/pet.dart';
@@ -21,6 +23,8 @@ class PetProvider with ChangeNotifier {
   List<Pet> _pets = [];
   SyncState _syncState = SyncState();
   String _activeUserId = '';
+  String _activeUserName = '';
+  String _activeClinicName = '';
   bool _isActiveUserVet = false;
   int _advanceDays = 14;
   bool _pushEnabled = true;
@@ -28,6 +32,8 @@ class PetProvider with ChangeNotifier {
 
   List<PushNotificationItem> _pushInbox = [];
   List<PushNotificationItem> _latestTriggered = [];
+  List<PetMessage> _messages = [];
+  Timer? _messagePollTimer;
 
   PetProvider({
     StorageService? storageService,
@@ -42,13 +48,24 @@ class PetProvider with ChangeNotifier {
         _apiService = apiService ?? ApiService(),
         _onUnauthorized = onUnauthorized;
 
+  bool get _isFlutterTest =>
+      !kIsWeb && Platform.environment.containsKey('FLUTTER_TEST');
+
   void setOnUnauthorized(VoidCallback? callback) {
     _onUnauthorized = callback;
   }
 
   List<Pet> get pets => List.unmodifiable(_pets);
+  List<Pet> get sortedPets => sortPetsByPriority(
+        _pets,
+        isVet: _isActiveUserVet,
+        reminders: getReminders(),
+        unreadCountForPet: unreadMessagesCountForPet,
+      );
   bool get isLoading => _isLoading;
   String get activeUserId => _activeUserId;
+  String get activeUserName => _activeUserName;
+  String get activeClinicName => _activeClinicName;
   bool get isActiveUserVet => _isActiveUserVet;
   int get advanceDays => _advanceDays;
   bool get pushEnabled => _pushEnabled;
@@ -61,18 +78,120 @@ class PetProvider with ChangeNotifier {
       List.unmodifiable(_latestTriggered);
   int get unreadPushCount => _pushInbox.where((n) => !n.isRead).length;
 
+  int get totalUnreadMessagesCount => _messages
+      .where((m) =>
+          m.senderId != _activeUserId && !m.readBy.contains(_activeUserId))
+      .length;
+
+  List<PetMessage> messagesForPet(int? petId) {
+    if (petId == null) return const [];
+    final list = _messages.where((m) => m.petId == petId).toList()
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    return List.unmodifiable(list);
+  }
+
+  int unreadMessagesCountForPet(int? petId) {
+    if (petId == null || _activeUserId.isEmpty) return 0;
+    return _messages
+        .where((m) =>
+            m.petId == petId &&
+            m.senderId != _activeUserId &&
+            !m.readBy.contains(_activeUserId))
+        .length;
+  }
+
+  bool isPetPinnedForUser(Pet pet) {
+    return _isActiveUserVet
+        ? pet.isPinned
+        : (pet.isPinned || pet.pinnedByVetCount > 0);
+  }
+
+  List<Reminder> remindersForPet(int? petId) {
+    if (petId == null) return const [];
+    return getReminders().where((r) => r.pet.id == petId).toList();
+  }
+
+  static List<Pet> sortPetsByPriority(
+    List<Pet> source, {
+    required bool isVet,
+    required List<Reminder> reminders,
+    required int Function(int? petId) unreadCountForPet,
+  }) {
+    final earliestReminderByPet = <int, int>{};
+    for (final r in reminders) {
+      final pid = r.pet.id;
+      if (pid == null) continue;
+      final cur = earliestReminderByPet[pid];
+      if (cur == null || r.daysLeft < cur) {
+        earliestReminderByPet[pid] = r.daysLeft;
+      }
+    }
+
+    int bucketFor(Pet pet) {
+      final pinned = isVet
+          ? pet.isPinned
+          : (pet.isPinned || pet.pinnedByVetCount > 0);
+      if (pinned) return 0;
+      final hasRem = pet.id != null && earliestReminderByPet.containsKey(pet.id);
+      final unread = unreadCountForPet(pet.id) > 0;
+      if (hasRem || unread) return 1;
+      return 2;
+    }
+
+    final list = List<Pet>.from(source);
+    list.sort((a, b) {
+      final ba = bucketFor(a);
+      final bb = bucketFor(b);
+      if (ba != bb) return ba.compareTo(bb);
+      if (ba == 1) {
+        final da = earliestReminderByPet[a.id];
+        final db = earliestReminderByPet[b.id];
+        if (da != null && db != null && da != db) {
+          return da.compareTo(db);
+        }
+        if (da != null && db == null) return -1;
+        if (da == null && db != null) return 1;
+        final ua = unreadCountForPet(a.id);
+        final ub = unreadCountForPet(b.id);
+        if (ua != ub) return ub.compareTo(ua);
+      }
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return list;
+  }
+
   List<PushNotificationItem> get schedulePreview =>
       _notificationService.buildSchedulePreview(
         pets: _pets,
         advanceDays: _advanceDays,
+        isVet: _isActiveUserVet,
       );
 
   void consumeLatestTriggered() {
     _latestTriggered = [];
   }
 
+  void _stopMessagePolling() {
+    _messagePollTimer?.cancel();
+    _messagePollTimer = null;
+  }
+
+  void _startMessagePollingIfNeeded() {
+    if (_isFlutterTest || _activeUserId.isEmpty) return;
+    _messagePollTimer ??= Timer.periodic(
+      const Duration(seconds: 20),
+      (_) {
+        if (_activeUserId.isNotEmpty) {
+          syncNow();
+        }
+      },
+    );
+  }
+
   Future<void> setActiveUser(AppUser? user) async {
     final newId = user?.id ?? '';
+    final newName = user?.name ?? '';
+    final newClinic = user?.clinicName ?? '';
     final newIsVet = user?.isVet ?? false;
     final newAdvance = user?.advanceDays ?? 14;
     final newPush = user?.pushEnabled ?? true;
@@ -82,25 +201,31 @@ class PetProvider with ChangeNotifier {
         _advanceDays != newAdvance || _pushEnabled != newPush;
 
     _activeUserId = newId;
+    _activeUserName = newName;
+    _activeClinicName = newClinic;
     _isActiveUserVet = newIsVet;
     _advanceDays = newAdvance;
     _pushEnabled = newPush;
 
     if (newId.isEmpty) {
+      _stopMessagePolling();
       _pets = [];
       _syncState = SyncState();
       _pushInbox = [];
       _latestTriggered = [];
+      _messages = [];
       notifyListeners();
       return;
     }
 
     if (userChanged) {
+      _stopMessagePolling();
       await loadPets();
     } else if (notifPrefsChanged) {
       await _refreshNotifications();
       notifyListeners();
     }
+    _startMessagePollingIfNeeded();
   }
 
   Pet? getPetById(int? id) {
@@ -119,6 +244,7 @@ class PetProvider with ChangeNotifier {
       final uid = _storageUserKey();
       _pets = await _storageService.loadPets(uid);
       _syncState = await _storageService.loadSyncState(uid);
+      _messages = await _storageService.loadMessages(uid);
 
       var changed = false;
       for (final pet in _pets) {
@@ -139,6 +265,7 @@ class PetProvider with ChangeNotifier {
 
       if (_activeUserId.isNotEmpty) {
         await _runDeltaSyncInternal();
+        _startMessagePollingIfNeeded();
       }
 
       await _refreshNotifications();
@@ -249,6 +376,34 @@ class PetProvider with ChangeNotifier {
         petsChanged = true;
       }
 
+      if (payload.messages.isNotEmpty) {
+        final byId = <String, PetMessage>{
+          for (final m in _messages) m.id: m,
+        };
+        final newlyArrived = <PetMessage>[];
+        for (final msg in payload.messages) {
+          final isNew = !byId.containsKey(msg.id);
+          byId[msg.id] = msg;
+          if (isNew &&
+              msg.senderId != _activeUserId &&
+              !msg.readBy.contains(_activeUserId)) {
+            newlyArrived.add(msg);
+          }
+        }
+        _messages = byId.values.toList()
+          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        await _storageService.saveMessages(uid, _messages);
+        for (final msg in newlyArrived) {
+          final petName = getPetById(msg.petId)?.name ?? 'Mascota';
+          await _notificationService.dispatchIncomingMessageAlert(
+            userId: _storageUserKey(),
+            message: msg,
+            petName: petName,
+            pushEnabled: _pushEnabled,
+          );
+        }
+      }
+
       final nextSync = SyncState(
         dirtyPetIds: _syncState.dirtyPetIds,
         deletedPetIds: _syncState.deletedPetIds,
@@ -289,6 +444,9 @@ class PetProvider with ChangeNotifier {
           type: ex.type,
           data: data,
           localPath: ex.localPath,
+          authorRole: ex.authorRole,
+          authorId: ex.authorId,
+          authorName: ex.authorName,
         ),
       );
     }
@@ -320,6 +478,7 @@ class PetProvider with ChangeNotifier {
       pets: _pets,
       advanceDays: _advanceDays,
       pushEnabled: _pushEnabled,
+      isVet: _isActiveUserVet,
     );
     if (triggered.isNotEmpty) {
       _latestTriggered = triggered;
@@ -460,6 +619,55 @@ class PetProvider with ChangeNotifier {
     return newCode;
   }
 
+  List<MedicalHistoryEntry> _mergeHistoryRespectingVetAuthorship({
+    required List<MedicalHistoryEntry> existing,
+    required List<MedicalHistoryEntry> incoming,
+  }) {
+    final vetEntries = existing.where((e) => e.isVetAuthored).toList();
+    final vetKeys = {for (final e in vetEntries) '${e.date}::${e.text}'};
+    final ownerEntries = <MedicalHistoryEntry>[];
+    for (final e in incoming) {
+      if (vetKeys.contains('${e.date}::${e.text}')) continue;
+      final safeText =
+          e.text.startsWith('[Vet:') ? e.text.replaceFirst('[Vet:', '[Nota:') : e.text;
+      ownerEntries.add(
+        MedicalHistoryEntry(
+          date: e.date,
+          text: safeText,
+          authorRole: 'owner',
+          authorId: e.authorId,
+          authorName: e.authorName,
+        ),
+      );
+    }
+    return [...vetEntries, ...ownerEntries];
+  }
+
+  List<ExamFile> _mergeExamsRespectingVetAuthorship({
+    required List<ExamFile> existing,
+    required List<ExamFile> incoming,
+  }) {
+    final vetExams = existing.where((e) => e.isVetAuthored).toList();
+    final vetIds = {for (final e in vetExams) e.id};
+    final ownerExams = <ExamFile>[];
+    for (final e in incoming) {
+      if (vetIds.contains(e.id)) continue;
+      ownerExams.add(
+        ExamFile(
+          id: e.id,
+          name: e.name,
+          type: e.type,
+          data: e.data,
+          localPath: e.localPath,
+          authorRole: 'owner',
+          authorId: e.authorId,
+          authorName: e.authorName,
+        ),
+      );
+    }
+    return [...vetExams, ...ownerExams];
+  }
+
   Future<void> updatePet(Pet pet) async {
     final index = _pets.indexWhere((p) => p.id == pet.id);
     if (index == -1) {
@@ -471,6 +679,32 @@ class PetProvider with ChangeNotifier {
 
     final Pet effective;
     if (isLinkedVet) {
+      final vetDisplayName =
+          _activeUserName.isNotEmpty ? _activeUserName : 'Veterinario';
+      final vaccineChanged =
+          pet.lastVaccineDate != existing.lastVaccineDate ||
+              pet.nextVaccineDate != existing.nextVaccineDate ||
+              pet.vaccineType != existing.vaccineType ||
+              pet.files.vaccineCard != existing.files.vaccineCard ||
+              pet.files.vaccineCardLocalPath !=
+                  existing.files.vaccineCardLocalPath;
+      final dewormingChanged =
+          pet.lastDewormingDate != existing.lastDewormingDate ||
+              pet.nextDewormingDate != existing.nextDewormingDate ||
+              pet.dewormingProduct != existing.dewormingProduct;
+
+      final nextLocks = existing.clinicalLocks.copyWith(
+        vaccineByVet: vaccineChanged ? true : existing.clinicalLocks.vaccineByVet,
+        vaccineVetName: vaccineChanged
+            ? vetDisplayName
+            : existing.clinicalLocks.vaccineVetName,
+        dewormingByVet:
+            dewormingChanged ? true : existing.clinicalLocks.dewormingByVet,
+        dewormingVetName: dewormingChanged
+            ? vetDisplayName
+            : existing.clinicalLocks.dewormingVetName,
+      );
+
       // Bloquea cambios en campos exclusivos del dueño si es un veterinario vinculado
       effective = existing.copyWith(
         weight: pet.weight,
@@ -482,6 +716,7 @@ class PetProvider with ChangeNotifier {
         dewormingProduct: pet.dewormingProduct,
         medicalHistory: pet.medicalHistory,
         weightHistory: pet.weightHistory,
+        clinicalLocks: nextLocks,
         files: existing.files.copyWith(
           vaccineCard: pet.files.vaccineCard,
           vaccineCardLocalPath: pet.files.vaccineCardLocalPath,
@@ -491,10 +726,50 @@ class PetProvider with ChangeNotifier {
         updatedAt: nowIso,
       );
     } else {
+      final locks = existing.clinicalLocks;
+      final mergedHistory = _mergeHistoryRespectingVetAuthorship(
+        existing: existing.medicalHistory,
+        incoming: pet.medicalHistory,
+      );
+      final mergedExams = _mergeExamsRespectingVetAuthorship(
+        existing: existing.files.exams,
+        incoming: pet.files.exams,
+      );
       effective = pet.copyWith(
         ownerId: existing.ownerId.isNotEmpty ? existing.ownerId : _activeUserId,
         linkedVetIds: List<String>.from(
           {...existing.linkedVetIds, ...pet.linkedVetIds},
+        ),
+        lastVaccineDate:
+            locks.vaccineByVet ? existing.lastVaccineDate : pet.lastVaccineDate,
+        nextVaccineDate:
+            locks.vaccineByVet ? existing.nextVaccineDate : pet.nextVaccineDate,
+        vaccineType:
+            locks.vaccineByVet ? existing.vaccineType : pet.vaccineType,
+        lastDewormingDate: locks.dewormingByVet
+            ? existing.lastDewormingDate
+            : pet.lastDewormingDate,
+        nextDewormingDate: locks.dewormingByVet
+            ? existing.nextDewormingDate
+            : pet.nextDewormingDate,
+        dewormingProduct: locks.dewormingByVet
+            ? existing.dewormingProduct
+            : pet.dewormingProduct,
+        medicalHistory: mergedHistory,
+        prescriptions: existing.prescriptions,
+        clinicalLocks: locks,
+        isPinned: existing.isPinned,
+        pinnedNote: existing.pinnedNote,
+        pinnedByVetCount: existing.pinnedByVetCount,
+        pinnedNotes: existing.pinnedNotes,
+        files: pet.files.copyWith(
+          vaccineCard: locks.vaccineByVet
+              ? existing.files.vaccineCard
+              : pet.files.vaccineCard,
+          vaccineCardLocalPath: locks.vaccineByVet
+              ? existing.files.vaccineCardLocalPath
+              : pet.files.vaccineCardLocalPath,
+          exams: mergedExams,
         ),
         ownerUpdatedAt: nowIso,
         clinicalUpdatedAt: nowIso,
@@ -508,6 +783,260 @@ class PetProvider with ChangeNotifier {
       _syncState.dirtyPetIds.add(effective.id!);
     }
     await _saveLocalAndTrySync(petToSync: effective);
+  }
+
+  Future<void> toggleVetPin(
+    int petId, {
+    required bool isPinned,
+    String pinnedNote = '',
+  }) async {
+    if (!_isActiveUserVet) {
+      throw StateError('Solo el veterinario puede anclar pacientes en observación.');
+    }
+    final index = _pets.indexWhere((p) => p.id == petId);
+    if (index == -1) {
+      throw StateError('Mascota no encontrada');
+    }
+    final existing = _pets[index];
+    final cleanedNote = isPinned ? pinnedNote.trim() : '';
+    final optimistic = existing.copyWith(
+      isPinned: isPinned,
+      pinnedNote: cleanedNote,
+    );
+    _pets[index] = optimistic;
+    final uid = _storageUserKey();
+    await _storageService.savePets(uid, _pets);
+    notifyListeners();
+
+    if (_activeUserId.isNotEmpty) {
+      final res = await _apiService.setPetPinRemote(
+        petId: petId,
+        isPinned: isPinned,
+        note: cleanedNote,
+      );
+      if (res.isOk && res.data != null) {
+        final idx = _pets.indexWhere((p) => p.id == petId);
+        if (idx != -1) {
+          _pets[idx] = _syncState.dirtyPetIds.contains(petId)
+              ? _pets[idx].copyWith(
+                  isPinned: res.data!.isPinned,
+                  pinnedNote: res.data!.pinnedNote,
+                  pinnedByVetCount: res.data!.pinnedByVetCount,
+                  pinnedNotes: res.data!.pinnedNotes,
+                )
+              : res.data!;
+          await _storageService.savePets(uid, _pets);
+          notifyListeners();
+        }
+      } else if (res.error == ApiErrorKind.unauthorized) {
+        _onUnauthorized?.call();
+      } else if (res.error == ApiErrorKind.forbidden) {
+        _pets.removeWhere((p) => p.id == petId);
+        await _storageService.savePets(uid, _pets);
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> savePrescription({
+    required int petId,
+    Prescription? existing,
+    required String diagnosis,
+    required List<PrescriptionItem> items,
+    String generalNotes = '',
+  }) async {
+    if (!_isActiveUserVet) {
+      throw StateError('Solo el veterinario puede emitir o editar récipes.');
+    }
+    final index = _pets.indexWhere((p) => p.id == petId);
+    if (index == -1) {
+      throw StateError('Mascota no encontrada');
+    }
+    final currentPet = _pets[index];
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final rx = Prescription(
+      id: existing?.id,
+      vetId: existing?.vetId.isNotEmpty == true ? existing!.vetId : _activeUserId,
+      vetName: existing?.vetName.isNotEmpty == true
+          ? existing!.vetName
+          : (_activeUserName.isNotEmpty ? _activeUserName : 'Veterinario'),
+      clinicName: existing?.clinicName.isNotEmpty == true
+          ? existing!.clinicName
+          : _activeClinicName,
+      diagnosis: diagnosis.trim(),
+      items: List<PrescriptionItem>.from(items),
+      generalNotes: generalNotes.trim(),
+      createdAt: existing?.createdAt.isNotEmpty == true
+          ? existing!.createdAt
+          : nowIso,
+      updatedAt: nowIso,
+    );
+
+    final nextList = List<Prescription>.from(currentPet.prescriptions);
+    final rxIdx = nextList.indexWhere((p) => p.id == rx.id);
+    if (rxIdx == -1) {
+      nextList.insert(0, rx);
+    } else {
+      nextList[rxIdx] = rx;
+    }
+
+    final updated = currentPet.copyWith(
+      prescriptions: nextList,
+      clinicalUpdatedAt: nowIso,
+      updatedAt: nowIso,
+    );
+    _pets[index] = updated;
+    _syncState.dirtyPetIds.add(petId);
+    await _saveLocalAndTrySync(petToSync: updated);
+  }
+
+  Future<void> togglePrescriptionItemActive({
+    required int petId,
+    required String prescriptionId,
+    required String itemId,
+    required bool isActive,
+  }) async {
+    if (!_isActiveUserVet) {
+      throw StateError('Solo el veterinario puede modificar el estado del tratamiento.');
+    }
+    final index = _pets.indexWhere((p) => p.id == petId);
+    if (index == -1) return;
+    final currentPet = _pets[index];
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    final nextList = currentPet.prescriptions.map((rx) {
+      if (rx.id != prescriptionId) return rx;
+      return rx.copyWith(
+        items: rx.items
+            .map((it) => it.id == itemId ? it.copyWith(isActive: isActive) : it)
+            .toList(),
+        updatedAt: nowIso,
+      );
+    }).toList();
+
+    final updated = currentPet.copyWith(
+      prescriptions: nextList,
+      clinicalUpdatedAt: nowIso,
+      updatedAt: nowIso,
+    );
+    _pets[index] = updated;
+    _syncState.dirtyPetIds.add(petId);
+    await _saveLocalAndTrySync(petToSync: updated);
+  }
+
+  Future<void> deletePrescription({
+    required int petId,
+    required String prescriptionId,
+  }) async {
+    if (!_isActiveUserVet) {
+      throw StateError('Solo el veterinario puede eliminar récipes.');
+    }
+    final index = _pets.indexWhere((p) => p.id == petId);
+    if (index == -1) return;
+    final currentPet = _pets[index];
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final nextList = currentPet.prescriptions
+        .where((rx) => rx.id != prescriptionId)
+        .toList();
+
+    final updated = currentPet.copyWith(
+      prescriptions: nextList,
+      clinicalUpdatedAt: nowIso,
+      updatedAt: nowIso,
+    );
+    _pets[index] = updated;
+    _syncState.dirtyPetIds.add(petId);
+    await _saveLocalAndTrySync(petToSync: updated);
+  }
+
+  Future<void> refreshMessagesForPet(int petId) async {
+    if (_activeUserId.isEmpty) return;
+    final res = await _apiService.fetchPetMessagesRemote(petId);
+    if (res.error == ApiErrorKind.unauthorized) {
+      _onUnauthorized?.call();
+      return;
+    }
+    if (res.isOk && res.data != null) {
+      _messages.removeWhere((m) => m.petId == petId);
+      _messages.addAll(res.data!);
+      _messages.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      await _storageService.saveMessages(_storageUserKey(), _messages);
+      notifyListeners();
+    }
+  }
+
+  Future<void> sendPetMessage({
+    required int petId,
+    required String body,
+  }) async {
+    final trimmed = body.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError('El mensaje no puede estar vacío');
+    }
+    if (trimmed.length > 500) {
+      throw ArgumentError('El mensaje excede el límite de 500 caracteres');
+    }
+
+    if (_activeUserId.isNotEmpty) {
+      final res = await _apiService.sendPetMessageRemote(
+        petId: petId,
+        body: trimmed,
+      );
+      if (res.isOk && res.data != null) {
+        final sent = res.data!;
+        _messages.removeWhere((m) => m.id == sent.id);
+        _messages.add(sent);
+        _messages.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        await _storageService.saveMessages(_storageUserKey(), _messages);
+        notifyListeners();
+        return;
+      }
+      if (res.error == ApiErrorKind.unauthorized) {
+        _onUnauthorized?.call();
+        throw StateError('Sesión expirada. Inicia sesión nuevamente.');
+      }
+      if (res.isNetworkError) {
+        throw StateError('Se requiere conexión con el servidor para enviar avisos.');
+      }
+      throw StateError(res.message ?? 'No se pudo enviar el aviso.');
+    }
+
+    // Fallback offline demo mode when no user token is bound
+    final localMsg = PetMessage(
+      id: 'local_msg_${Pet.generateSecureId()}',
+      petId: petId,
+      senderId: _storageUserKey(),
+      senderName: _activeUserName.isNotEmpty ? _activeUserName : 'Usuario',
+      senderRole: _isActiveUserVet ? 'vet' : 'owner',
+      body: trimmed,
+      readBy: [_storageUserKey()],
+      createdAt: DateTime.now().toUtc().toIso8601String(),
+    );
+    _messages.add(localMsg);
+    await _storageService.saveMessages(_storageUserKey(), _messages);
+    notifyListeners();
+  }
+
+  Future<void> markPetMessagesRead(int petId) async {
+    if (_activeUserId.isEmpty) return;
+    var changed = false;
+    _messages = _messages.map((m) {
+      if (m.petId == petId && !m.readBy.contains(_activeUserId)) {
+        changed = true;
+        return m.copyWith(readBy: [...m.readBy, _activeUserId]);
+      }
+      return m;
+    }).toList();
+
+    if (changed) {
+      await _storageService.saveMessages(_storageUserKey(), _messages);
+      notifyListeners();
+    }
+
+    final res = await _apiService.markPetMessagesReadRemote(petId);
+    if (res.error == ApiErrorKind.unauthorized) {
+      _onUnauthorized?.call();
+    }
   }
 
   Future<void> deletePet(int id) async {
@@ -579,12 +1108,20 @@ class PetProvider with ChangeNotifier {
     await _storageService.deleteUserData(userId);
     await _notificationService.clearUserNotifications(userId);
     if (_activeUserId == userId) {
+      _stopMessagePolling();
       _pets = [];
       _syncState = SyncState();
       _pushInbox = [];
       _latestTriggered = [];
+      _messages = [];
       notifyListeners();
     }
+  }
+
+  @override
+  void dispose() {
+    _stopMessagePolling();
+    super.dispose();
   }
 
   void _recordWeight(Pet pet, Pet? previous) {

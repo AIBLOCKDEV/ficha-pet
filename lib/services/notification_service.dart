@@ -108,6 +108,7 @@ class NotificationService {
   List<PlannedOsNotification> buildPlannedSchedule({
     required List<Pet> pets,
     required int advanceDays,
+    bool isVet = false,
     DateTime? nowOverride,
   }) {
     final now = nowOverride ?? DateTime.now();
@@ -202,6 +203,62 @@ class NotificationService {
       );
     }
 
+    if (!isVet) {
+      final horizon = now.add(const Duration(days: 7));
+      for (final pet in pets) {
+        final petName = pet.name.isNotEmpty ? pet.name : 'tu mascota';
+        for (final rx in pet.prescriptions) {
+          final rxStart = DateTime.tryParse(rx.createdAt)?.toLocal() ?? now;
+          for (final item in rx.items) {
+            if (!item.isActive || item.intervalHours <= 0) continue;
+            final itemStart = item.startAt.isNotEmpty
+                ? (DateTime.tryParse(item.startAt)?.toLocal() ?? rxStart)
+                : rxStart;
+            final itemEnd = item.durationDays > 0
+                ? itemStart.add(Duration(days: item.durationDays))
+                : now.add(const Duration(days: 30));
+            final effectiveEnd =
+                itemEnd.isBefore(horizon) ? itemEnd : horizon;
+            if (!effectiveEnd.isAfter(now)) continue;
+
+            var trigger = itemStart;
+            final step = Duration(hours: item.intervalHours);
+            if (!trigger.isAfter(now)) {
+              final elapsedMs =
+                  now.millisecondsSinceEpoch - trigger.millisecondsSinceEpoch;
+              final stepMs = step.inMilliseconds;
+              final stepsNeeded = (elapsedMs ~/ stepMs) + 1;
+              trigger =
+                  trigger.add(Duration(milliseconds: stepsNeeded * stepMs));
+            }
+
+            var count = 0;
+            while (!trigger.isAfter(effectiveEnd) && count < 24) {
+              final id = _deterministicId(
+                'rx_${pet.id ?? petName}_${rx.id}_${item.id}_${trigger.millisecondsSinceEpoch}',
+              );
+              final dosePrefix =
+                  item.dose.isNotEmpty ? '${item.dose} · ' : '';
+              final notesSuffix =
+                  item.notes.isNotEmpty ? ' · ${item.notes}' : '';
+              planned.add(
+                PlannedOsNotification(
+                  id: id,
+                  petId: pet.id,
+                  title: 'Tratamiento · $petName: ${item.medicine}',
+                  body:
+                      '${dosePrefix}Cada ${item.intervalHours}h$notesSuffix',
+                  scheduledLocal: trigger,
+                ),
+              );
+              trigger = trigger.add(step);
+              count++;
+            }
+          }
+        }
+      }
+    }
+
     planned.sort((a, b) => a.scheduledLocal.compareTo(b.scheduledLocal));
     if (planned.length > maxScheduledNotifications) {
       return planned.sublist(0, maxScheduledNotifications);
@@ -214,6 +271,7 @@ class NotificationService {
     required List<Pet> pets,
     required int advanceDays,
     required bool pushEnabled,
+    bool isVet = false,
   }) async {
     await _gateway.cancelAll();
     if (!pushEnabled || userId.isEmpty) {
@@ -223,6 +281,7 @@ class NotificationService {
     final planned = buildPlannedSchedule(
       pets: pets,
       advanceDays: advanceDays,
+      isVet: isVet,
     );
     for (final item in planned) {
       await _gateway.zonedSchedule(
@@ -390,9 +449,64 @@ class NotificationService {
     return newlyTriggered;
   }
 
+  Future<bool> dispatchIncomingMessageAlert({
+    required String userId,
+    required PetMessage message,
+    required String petName,
+    required bool pushEnabled,
+  }) async {
+    if (userId.isEmpty ||
+        !pushEnabled ||
+        message.senderId == userId ||
+        message.readBy.contains(userId)) {
+      return false;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    final dedupKey = 'msg_notified_${userId}_${message.id}';
+    if (prefs.getBool(dedupKey) == true) {
+      return false;
+    }
+    await prefs.setBool(dedupKey, true);
+
+    final now = DateTime.now();
+    final displayPet = petName.isNotEmpty ? petName : 'Mascota';
+    final sender =
+        message.senderName.isNotEmpty ? message.senderName : 'Contacto clínico';
+    final title = 'Nuevo aviso · $displayPet';
+    final body = '$sender: ${message.body}';
+
+    final inbox = await loadInbox(userId);
+    final item = PushNotificationItem(
+      id: 'msg_${message.id}',
+      petId: message.petId,
+      petName: displayPet,
+      title: title,
+      body: body,
+      createdAt: now,
+      dueDate: DateTime(now.year, now.month, now.day),
+      daysLeft: 0,
+      isOverdue: false,
+      cadenceLabel: 'Aviso clínico',
+    );
+    inbox.insert(0, item);
+    if (inbox.length > 100) {
+      inbox.removeRange(100, inbox.length);
+    }
+    await saveInbox(userId, inbox);
+
+    await _gateway.showImmediate(
+      id: _deterministicId('msg_${userId}_${message.id}'),
+      title: title,
+      body: body,
+      payload: message.petId.toString(),
+    );
+    return true;
+  }
+
   List<PushNotificationItem> buildSchedulePreview({
     required List<Pet> pets,
     required int advanceDays,
+    bool isVet = false,
   }) {
     final preview = <PushNotificationItem>[];
     final now = DateTime.now();
@@ -450,6 +564,30 @@ class NotificationService {
       addPreview(pet, pet.nextVaccineDate, 'Vacuna', pet.vaccineType);
       addPreview(
           pet, pet.nextDewormingDate, 'Desparasitación', pet.dewormingProduct);
+      if (!isVet) {
+        final petName = pet.name.isNotEmpty ? pet.name : 'Mascota';
+        for (final rx in pet.prescriptions) {
+          for (final item in rx.items) {
+            if (!item.isActive || item.intervalHours <= 0) continue;
+            final dosePrefix =
+                item.dose.isNotEmpty ? '${item.dose} · ' : '';
+            preview.add(
+              PushNotificationItem(
+                id: 'preview_rx_${pet.id}_${rx.id}_${item.id}',
+                petId: pet.id,
+                petName: petName,
+                title: 'Tratamiento · ${item.medicine} — $petName',
+                body: '${dosePrefix}Recordatorio cada ${item.intervalHours}h.',
+                createdAt: today,
+                dueDate: today,
+                daysLeft: 0,
+                isOverdue: false,
+                cadenceLabel: 'Alarma activa cada ${item.intervalHours}h',
+              ),
+            );
+          }
+        }
+      }
     }
 
     preview.sort((a, b) => a.daysLeft.compareTo(b.daysLeft));

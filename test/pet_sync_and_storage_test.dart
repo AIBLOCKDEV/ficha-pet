@@ -267,4 +267,261 @@ void main() {
     await provider.loadPets();
     expect(provider.pets, isEmpty);
   });
+
+  test('PetProvider clinical sorting, vet-immutability locks, prescriptions, pin, and messages work without lingering timers', () async {
+    SharedPreferences.setMockInitialValues({});
+    final now = DateTime.now();
+    final todayIso = now.toUtc().toIso8601String();
+    final overdueDate =
+        '${now.subtract(const Duration(days: 2)).year.toString().padLeft(4, '0')}-${now.subtract(const Duration(days: 2)).month.toString().padLeft(2, '0')}-${now.subtract(const Duration(days: 2)).day.toString().padLeft(2, '0')}';
+
+    final serverPets = <int, Map<String, dynamic>>{};
+    final serverMessages = <int, List<Map<String, dynamic>>>{};
+
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    await session.saveToken('tok_owner');
+
+    final client = MockClient((req) async {
+      final path = req.url.path;
+      final putMatch = RegExp(r'/pets/(\d+)$').firstMatch(path);
+      if (req.method == 'PUT' && putMatch != null) {
+        final id = int.parse(putMatch.group(1)!);
+        final decoded = json.decode(req.body) as Map<String, dynamic>;
+        final petMap = Map<String, dynamic>.from(
+          (decoded['pet'] as Map<String, dynamic>?) ?? decoded,
+        );
+        serverPets[id] = petMap;
+        return http.Response(json.encode({'pet': petMap}), 200);
+      }
+      if (req.method == 'POST' && path.endsWith('/pets/sync')) {
+        final msgs = serverMessages.values.expand((e) => e).toList();
+        return http.Response(
+          json.encode({
+            'pets': serverPets.values.toList(),
+            'activePetIds': serverPets.keys.toList(),
+            'deletedIds': [],
+            'messages': msgs,
+            'serverTime': DateTime.now().toUtc().toIso8601String(),
+          }),
+          200,
+        );
+      }
+      final pinMatch = RegExp(r'/pets/(\d+)/pin$').firstMatch(path);
+      if (req.method == 'PATCH' && pinMatch != null) {
+        final id = int.parse(pinMatch.group(1)!);
+        final body = json.decode(req.body) as Map<String, dynamic>;
+        final p = Map<String, dynamic>.from(serverPets[id]!);
+        p['isPinned'] = body['isPinned'] == true;
+        p['pinnedNote'] = body['note'] ?? body['pinnedNote'] ?? '';
+        serverPets[id] = p;
+        return http.Response(json.encode({'pet': p}), 200);
+      }
+      final msgMatch = RegExp(r'/pets/(\d+)/messages$').firstMatch(path);
+      if (req.method == 'POST' && msgMatch != null) {
+        final id = int.parse(msgMatch.group(1)!);
+        final body = json.decode(req.body) as Map<String, dynamic>;
+        final msg = {
+          'id': 'srv_msg_${(serverMessages[id]?.length ?? 0) + 1}',
+          'petId': id,
+          'senderId': 'usr_owner',
+          'senderName': 'Dueño',
+          'senderRole': 'owner',
+          'body': body['body'],
+          'readBy': ['usr_owner'],
+          'createdAt': todayIso,
+        };
+        serverMessages.putIfAbsent(id, () => []).add(msg);
+        return http.Response(json.encode({'message': msg}), 201);
+      }
+      final readMatch = RegExp(r'/pets/(\d+)/messages/read$').firstMatch(path);
+      if (req.method == 'POST' && readMatch != null) {
+        return http.Response(json.encode({'ok': true}), 200);
+      }
+      return http.Response('{}', 404);
+    });
+
+    final api = ApiService(client: client, sessionStorage: session);
+    final media = MediaStorageService(baseDirProvider: () async => tempDir);
+    final storage = StorageService(
+      baseDirProvider: () async => tempDir,
+      mediaStorage: media,
+    );
+    final provider = PetProvider(
+      storageService: storage,
+      mediaStorage: media,
+      apiService: api,
+    );
+
+    final zoeNormal = _makePet(name: 'Zoe')
+      ..id = 1
+      ..ownerId = 'usr_owner'
+      ..linkedVetIds = ['usr_vet'];
+    final rexAlert = _makePet(name: 'Rex')
+      ..id = 2
+      ..ownerId = 'usr_owner'
+      ..linkedVetIds = ['usr_vet']
+      ..nextVaccineDate = overdueDate;
+    final lunaPinned = _makePet(name: 'Luna')
+      ..id = 3
+      ..ownerId = 'usr_owner'
+      ..linkedVetIds = ['usr_vet']
+      ..isPinned = true
+      ..pinnedNote = 'Post-op';
+
+    await storage.savePets('usr_vet', [zoeNormal, rexAlert, lunaPinned]);
+    await storage.saveSyncState('usr_vet', SyncState());
+
+    // Add one unread incoming message on Rex to verify unread helper too
+    await storage.saveMessages('usr_vet', const [
+      PetMessage(
+        id: 'incoming_1',
+        petId: 2,
+        senderId: 'usr_owner',
+        senderName: 'Dueño',
+        senderRole: 'owner',
+        body: 'Tiene fiebre',
+        readBy: ['usr_owner'],
+        createdAt: '2026-12-02T08:00:00Z',
+      ),
+    ]);
+
+    final vetUser = AppUser(
+      id: 'usr_vet',
+      name: 'Dr. Ruiz',
+      email: 'vet@test.com',
+      role: 'vet',
+      clinicName: 'VetCare',
+      createdAt: todayIso,
+    );
+    // Store offline so loadPets keeps local fixtures
+    serverPets[1] = zoeNormal.toJson();
+    serverPets[2] = rexAlert.toJson();
+    serverPets[3] = lunaPinned.toJson();
+    serverMessages[2] = [
+      const PetMessage(
+        id: 'incoming_1',
+        petId: 2,
+        senderId: 'usr_owner',
+        senderName: 'Dueño',
+        senderRole: 'owner',
+        body: 'Tiene fiebre',
+        readBy: ['usr_owner'],
+        createdAt: '2026-12-02T08:00:00Z',
+      ).toJson(),
+    ];
+
+    await provider.setActiveUser(vetUser);
+
+    // Sorting priority: Pinned -> Alerted/Unread -> Healthy alphabetical
+    expect(provider.sortedPets.map((p) => p.name).toList(), ['Luna', 'Rex', 'Zoe']);
+    expect(provider.unreadMessagesCountForPet(2), 1);
+    await provider.markPetMessagesRead(2);
+    expect(provider.unreadMessagesCountForPet(2), 0);
+
+    // Vet saves prescription & locks vaccine via updatePet
+    await provider.savePrescription(
+      petId: 1,
+      diagnosis: 'Dermatitis',
+      items: [
+        PrescriptionItem(
+          id: 'rx_item_1',
+          medicine: 'Crema dérmica',
+          dose: '1 aplicación',
+          intervalHours: 12,
+          durationDays: 5,
+        ),
+      ],
+    );
+    final updatedZoe = provider.getPetById(1)!;
+    expect(updatedZoe.prescriptions.length, 1);
+
+    await provider.updatePet(
+      updatedZoe.copyWith(
+        nextVaccineDate: '2027-01-01',
+        vaccineType: 'Rabia Certificada',
+        medicalHistory: [
+          MedicalHistoryEntry(
+            date: '2026-12-02T09:00:00Z',
+            text: '[Vet: Dr. Ruiz] Control post',
+            authorRole: 'vet',
+            authorId: 'usr_vet',
+            authorName: 'Dr. Ruiz',
+          ),
+        ],
+        files: updatedZoe.files.copyWith(
+          exams: [
+            ExamFile(
+              id: 'ex_vet_1',
+              name: 'hemograma.pdf',
+              type: 'application/pdf',
+              data: 'abc',
+              authorRole: 'vet',
+              authorId: 'usr_vet',
+              authorName: 'Dr. Ruiz',
+            ),
+          ],
+        ),
+      ),
+    );
+    expect(provider.getPetById(1)!.clinicalLocks.vaccineByVet, isTrue);
+
+    await provider.toggleVetPin(1, isPinned: true, pinnedNote: 'Control 24h');
+    expect(provider.getPetById(1)!.isPinned, isTrue);
+
+    // Switch to owner and test vet-authored immutability
+    final owner = AppUser(
+      id: 'usr_owner',
+      name: 'Dueño',
+      email: 'owner@test.com',
+      role: 'owner',
+      createdAt: todayIso,
+    );
+    serverPets[1] = provider.getPetById(1)!.toJson();
+    await provider.setActiveUser(owner);
+    final zoeOwner = provider.getPetById(1)!;
+
+    // Owner tries to wipe vet vaccine, vet history, vet exam, and prescriptions while editing name
+    await provider.updatePet(
+      zoeOwner.copyWith(
+        name: 'Zoe Actualizada',
+        vaccineType: 'HackedVac',
+        nextVaccineDate: '',
+        prescriptions: const [],
+        medicalHistory: [
+          MedicalHistoryEntry(
+            date: '2026-12-02T11:00:00Z',
+            text: 'Nota del dueño',
+            authorRole: 'vet', // spoofing attempt
+          ),
+        ],
+        files: zoeOwner.files.copyWith(exams: const []),
+      ),
+    );
+
+    final afterOwner = provider.getPetById(1)!;
+    expect(afterOwner.name, 'Zoe Actualizada');
+    expect(afterOwner.vaccineType, 'Rabia Certificada');
+    expect(afterOwner.prescriptions.length, 1);
+    expect(afterOwner.medicalHistory.any((e) => e.text.contains('Control post')), isTrue);
+    final spoofed = afterOwner.medicalHistory.firstWhere((e) => e.text == 'Nota del dueño');
+    expect(spoofed.authorRole, 'owner');
+    expect(afterOwner.files.exams.any((e) => e.id == 'ex_vet_1'), isTrue);
+
+    // Owner cannot create/save prescriptions
+    expect(
+      () => provider.savePrescription(
+        petId: 1,
+        diagnosis: 'Illegal',
+        items: const [],
+      ),
+      throwsStateError,
+    );
+
+    // Owner sends message
+    await provider.sendPetMessage(petId: 1, body: 'Ya le puse la crema');
+    expect(provider.messagesForPet(1).any((m) => m.body == 'Ya le puse la crema'), isTrue);
+
+    await provider.setActiveUser(null);
+    provider.dispose();
+  });
 }

@@ -215,4 +215,107 @@ void main() {
     expect(gateway.immediateShown.length, 1);
     expect(gateway.immediateShown.first['title'], contains('Luna'));
   });
+
+  test('schedules prescription sub-daily alarms capped <= 60 for owner only and deduplicates incoming messages', () async {
+    SharedPreferences.setMockInitialValues({});
+    final gateway = FakeNotificationGateway();
+    final service = NotificationService(gateway: gateway);
+    final now = DateTime.now();
+
+    final petWithRx = _petWithDates(id: 601, name: 'Max').copyWith(
+      prescriptions: [
+        Prescription(
+          id: 'rx_1',
+          vetId: 'usr_vet',
+          vetName: 'Dra. Gómez',
+          clinicName: 'Clínica Norte',
+          diagnosis: 'Otitis',
+          items: [
+            PrescriptionItem(
+              id: 'i_active',
+              medicine: 'Gotas óticas',
+              dose: '3 gotas',
+              intervalHours: 4,
+              durationDays: 30,
+              isActive: true,
+            ),
+            PrescriptionItem(
+              id: 'i_inactive',
+              medicine: 'Curación pausada',
+              intervalHours: 6,
+              durationDays: 10,
+              isActive: false,
+            ),
+            PrescriptionItem(
+              id: 'i_zero',
+              medicine: 'Limpiar herida',
+              intervalHours: 0,
+              durationDays: 10,
+              isActive: true,
+            ),
+          ],
+          createdAt: now.toUtc().toIso8601String(),
+          updatedAt: now.toUtc().toIso8601String(),
+        ),
+      ],
+    );
+
+    final ownerCount = await service.rescheduleAllForUser(
+      userId: 'usr_owner',
+      pets: [petWithRx],
+      advanceDays: 14,
+      pushEnabled: true,
+      isVet: false,
+    );
+    expect(ownerCount, inInclusiveRange(1, 60));
+    expect(
+      gateway.scheduled.any((s) => (s['title'] as String).contains('Gotas óticas')),
+      isTrue,
+    );
+    expect(
+      gateway.scheduled.any((s) => (s['title'] as String).contains('Curación pausada')),
+      isFalse,
+    );
+    expect(
+      gateway.scheduled.any((s) => (s['title'] as String).contains('Limpiar herida')),
+      isFalse,
+    );
+
+    // Veterinarian should NOT receive owner treatment alarms on device
+    final vetCount = await service.rescheduleAllForUser(
+      userId: 'usr_vet',
+      pets: [petWithRx],
+      advanceDays: 14,
+      pushEnabled: true,
+      isVet: true,
+    );
+    expect(vetCount, 0);
+
+    // Incoming message alert deduplication
+    const incoming = PetMessage(
+      id: 'msg_alert_1',
+      petId: 601,
+      senderId: 'usr_vet',
+      senderName: 'Dra. Gómez',
+      senderRole: 'vet',
+      body: 'Recuerda aplicar las gotas hoy',
+      readBy: ['usr_vet'],
+      createdAt: '2026-12-02T10:00:00Z',
+    );
+    final first = await service.dispatchIncomingMessageAlert(
+      userId: 'usr_owner',
+      message: incoming,
+      petName: 'Max',
+      pushEnabled: true,
+    );
+    final second = await service.dispatchIncomingMessageAlert(
+      userId: 'usr_owner',
+      message: incoming,
+      petName: 'Max',
+      pushEnabled: true,
+    );
+    expect(first, isTrue);
+    expect(second, isFalse);
+    expect(gateway.immediateShown.length, 1);
+  });
 }

@@ -1,7 +1,7 @@
 # Ficha Pet v2.2 — Especificación de Diseño: Base Clínica Veterinaria, Récipes, Pautas Horarias y Avisos Bidireccionales
 
 **Fecha:** 2026-12-02  
-**Estado:** Borrador para aprobación  
+**Estado:** Aprobado  
 **Identificador de aplicación:** `com.fichapet.app`  
 **Alcance:** App Flutter (Android, iOS, `flutter test`) + Backend Node.js 22+ (`server/`, SQLite WAL), sin Firebase  
 

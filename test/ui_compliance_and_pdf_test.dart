@@ -16,6 +16,11 @@ import 'package:ficha_pet/screens/auth_screen.dart';
 import 'package:ficha_pet/screens/dashboard_screen.dart';
 import 'package:ficha_pet/screens/edit_pet_screen.dart';
 import 'package:ficha_pet/screens/profile_screen.dart';
+import 'package:ficha_pet/screens/view_pet_screen.dart';
+import 'package:ficha_pet/widgets/exams_widget.dart';
+import 'package:ficha_pet/widgets/medical_history_widget.dart';
+import 'package:ficha_pet/widgets/pet_messages_widget.dart';
+import 'package:ficha_pet/widgets/prescriptions_widget.dart';
 import 'package:ficha_pet/services/api_service.dart';
 import 'package:ficha_pet/services/media_storage_service.dart';
 import 'package:ficha_pet/services/pdf_service.dart';
@@ -420,5 +425,510 @@ void main() {
     expect(String.fromCharCodes(fullBytes.take(5)), '%PDF-');
     expect(rxBytes.length, greaterThan(500));
     expect(String.fromCharCodes(rxBytes.take(5)), '%PDF-');
+  });
+
+  testWidgets('Vet Dashboard removes QR banner & top ReminderCard list, shows search/filters and priority-sorted PetCards', (tester) async {
+    tester.view.physicalSize = const Size(430, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    await session.saveToken('tok_vet');
+    final now = DateTime.now();
+    final overdueDate =
+        '${now.subtract(const Duration(days: 2)).year.toString().padLeft(4, '0')}-${now.subtract(const Duration(days: 2)).month.toString().padLeft(2, '0')}-${now.subtract(const Duration(days: 2)).day.toString().padLeft(2, '0')}';
+
+    final zoe = Pet.empty().copyWith(
+      id: 1,
+      ownerId: 'usr_owner',
+      linkedVetIds: ['usr_vet'],
+      shareCode: 'FP-ZOE00001',
+      name: 'Zoe',
+      type: 'cat',
+      breed: 'Siamés',
+    );
+    final rex = Pet.empty().copyWith(
+      id: 2,
+      ownerId: 'usr_owner',
+      linkedVetIds: ['usr_vet'],
+      shareCode: 'FP-REX00002',
+      name: 'Rex',
+      type: 'dog',
+      breed: 'Labrador',
+      nextVaccineDate: overdueDate,
+    );
+    final luna = Pet.empty().copyWith(
+      id: 3,
+      ownerId: 'usr_owner',
+      linkedVetIds: ['usr_vet'],
+      shareCode: 'FP-LUNA0003',
+      name: 'Luna',
+      type: 'dog',
+      breed: 'Poodle',
+      isPinned: true,
+      pinnedNote: 'Control post-quirúrgico',
+    );
+    const vetUser = AppUser(
+      id: 'usr_vet',
+      name: 'Dr. Ruiz',
+      email: 'vet@test.com',
+      role: 'vet',
+      clinicName: 'VetCare',
+      createdAt: '2026-12-01T10:00:00Z',
+    );
+
+    final api = ApiService(
+      client: MockClient((req) async {
+        if (req.url.path.endsWith('/auth/login')) {
+          return http.Response(
+            json.encode({'token': 'tok_vet', 'user': vetUser.toJson()}),
+            200,
+          );
+        }
+        if (req.url.path.endsWith('/pets/sync')) {
+          return http.Response(
+            json.encode({
+              'pets': [zoe.toJson(), rex.toJson(), luna.toJson()],
+              'activePetIds': [1, 2, 3],
+              'deletedIds': [],
+              'messages': [],
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 200);
+      }),
+      sessionStorage: session,
+    );
+    final media = MediaStorageService(baseDirProvider: () async => tempDir);
+    final storage = StorageService(
+      baseDirProvider: () async => tempDir,
+      mediaStorage: media,
+    );
+
+    final auth = AuthProvider(apiService: api, sessionStorage: session);
+    await auth.login(email: 'vet@test.com', password: 'Password123');
+
+    final petProvider = PetProvider(
+      storageService: storage,
+      mediaStorage: media,
+      apiService: api,
+    );
+    await petProvider.setActiveUser(vetUser);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: auth),
+          ChangeNotifierProvider<PetProvider>.value(value: petProvider),
+        ],
+        child: const MaterialApp(
+          home: DashboardScreen(showDevControls: false),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Redundant QR banner & standalone top reminders list are gone; FAB remains
+    expect(find.text('Panel Veterinario'), findsNothing);
+    expect(find.text('Escanear QR / Ingresar Código'), findsNothing);
+    expect(find.text('Recordatorios Importantes'), findsNothing);
+    expect(find.text('Escanear QR'), findsOneWidget);
+
+    // Search bar & filter chips exist
+    expect(find.byType(TextField), findsOneWidget);
+    expect(find.text('Todos'), findsOneWidget);
+    expect(find.text('En observación'), findsWidgets);
+    expect(find.text('Con alertas'), findsOneWidget);
+    expect(find.text('Avisos'), findsOneWidget);
+
+    // Priority order: Luna (top) before Rex before Zoe
+    final lunaDy = tester.getTopLeft(find.text('Luna')).dy;
+    final rexDy = tester.getTopLeft(find.text('Rex')).dy;
+    final zoeDy = tester.getTopLeft(find.text('Zoe')).dy;
+    expect(lunaDy, lessThan(rexDy));
+    expect(rexDy, lessThan(zoeDy));
+
+    // Inline observation note & status pills inside cards
+    expect(find.textContaining('Control post-quirúrgico'), findsOneWidget);
+    expect(find.text('Al día'), findsOneWidget);
+
+    // Filter chip 'En observación' shows only Luna
+    await tester.tap(find.widgetWithText(FilterChip, 'En observación'));
+    await tester.pumpAndSettle();
+    expect(find.text('Luna'), findsOneWidget);
+    expect(find.text('Rex'), findsNothing);
+
+    // Search by clinical shareCode works across 'Todos'
+    await tester.tap(find.widgetWithText(FilterChip, 'Todos'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'FP-REX');
+    await tester.pumpAndSettle();
+    expect(find.text('Rex'), findsOneWidget);
+    expect(find.text('Luna'), findsNothing);
+  });
+
+  testWidgets('Owner cannot delete vet-authored history/exams or edit vet-certified vaccine locks in EditPetScreen', (tester) async {
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    await session.saveToken('tok_owner');
+    const ownerUser = AppUser(
+      id: 'usr_owner',
+      name: 'Carlos',
+      email: 'carlos@test.com',
+      role: 'owner',
+      createdAt: '2026-12-01T10:00:00Z',
+    );
+    final api = ApiService(
+      client: MockClient((req) async {
+        if (req.url.path.endsWith('/auth/login')) {
+          return http.Response(
+            json.encode({'token': 'tok_owner', 'user': ownerUser.toJson()}),
+            200,
+          );
+        }
+        if (req.url.path.endsWith('/pets/sync')) {
+          return http.Response(
+            json.encode({
+              'pets': [],
+              'activePetIds': [7701],
+              'deletedIds': [],
+            }),
+            200,
+          );
+        }
+        if (req.method == 'PUT') {
+          final body = json.decode(req.body) as Map<String, dynamic>;
+          return http.Response(json.encode({'pet': body['pet']}), 200);
+        }
+        return http.Response('{}', 200);
+      }),
+      sessionStorage: session,
+    );
+    final media = MediaStorageService(baseDirProvider: () async => tempDir);
+    final storage = StorageService(
+      baseDirProvider: () async => tempDir,
+      mediaStorage: media,
+    );
+
+    final rx = Prescription(
+      id: 'rx_keep',
+      vetId: 'usr_vet',
+      vetName: 'Dr. Ruiz',
+      diagnosis: 'Bronquitis',
+      items: [
+        PrescriptionItem(
+          id: 'item_keep',
+          medicine: 'Jarabe',
+          dose: '5 ml',
+          intervalHours: 8,
+          durationDays: 7,
+        ),
+      ],
+      createdAt: '2026-12-02T09:00:00Z',
+      updatedAt: '2026-12-02T09:00:00Z',
+    );
+    final lockedPet = Pet.empty().copyWith(
+      id: 7701,
+      ownerId: 'usr_owner',
+      linkedVetIds: ['usr_vet'],
+      shareCode: 'FP-LOCK7701',
+      name: 'Kira',
+      type: 'dog',
+      gender: 'female',
+      chip: 'yes',
+      vaccineType: 'Rabia Certificada',
+      nextVaccineDate: '2027-05-01',
+      clinicalLocks: const ClinicalLocks(
+        vaccineByVet: true,
+        vaccineVetName: 'Dr. Ruiz',
+      ),
+      prescriptions: [rx],
+      medicalHistory: [
+        MedicalHistoryEntry(
+          id: 'h_vet',
+          date: '2026-12-01T10:00:00Z',
+          text: 'Control post operatorio',
+          authorRole: 'vet',
+          authorId: 'usr_vet',
+          authorName: 'Dr. Ruiz',
+        ),
+        MedicalHistoryEntry(
+          id: 'h_owner',
+          date: '2026-12-01T11:00:00Z',
+          text: 'Comió bien hoy',
+          authorRole: 'owner',
+          authorId: 'usr_owner',
+          authorName: 'Carlos',
+        ),
+      ],
+      files: PetFiles.empty().copyWith(
+        exams: [
+          ExamFile(
+            id: 'e_vet',
+            name: 'radiografia_vet.jpg',
+            type: 'image/jpeg',
+            data: 'abc',
+            authorRole: 'vet',
+            authorId: 'usr_vet',
+            authorName: 'Dr. Ruiz',
+          ),
+          ExamFile(
+            id: 'e_owner',
+            name: 'nota_propia.jpg',
+            type: 'image/jpeg',
+            data: 'abc',
+            authorRole: 'owner',
+            authorId: 'usr_owner',
+            authorName: 'Carlos',
+          ),
+        ],
+      ),
+    );
+    await storage.savePets('usr_owner', [lockedPet]);
+
+    final auth = AuthProvider(apiService: api, sessionStorage: session);
+    await auth.login(email: 'carlos@test.com', password: 'Password123');
+    final petProvider = PetProvider(
+      storageService: storage,
+      mediaStorage: media,
+      apiService: api,
+    );
+    await petProvider.setActiveUser(ownerUser);
+
+    // 1. MedicalHistoryWidget & ExamsWidget hide delete button on vet items
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: auth),
+          ChangeNotifierProvider<PetProvider>.value(value: petProvider),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Column(
+                children: [
+                  MedicalHistoryWidget(pet: lockedPet),
+                  ExamsWidget(pet: lockedPet),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Only 1 delete icon in MedicalHistoryWidget and 1 in ExamsWidget (for owner items, not vet items)
+    expect(find.byIcon(Icons.delete_outline_rounded), findsNWidgets(2));
+    expect(find.textContaining('Certificado'), findsWidgets);
+
+    // 2. EditPetScreen locks vaccine fields while preserving prescriptions on owner save
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: auth),
+          ChangeNotifierProvider<PetProvider>.value(value: petProvider),
+        ],
+        child: const MaterialApp(
+          home: EditPetScreen(petId: 7701),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Certificado por veterinario'), findsOneWidget);
+    final vacField = tester.widget<TextFormField>(
+      find.widgetWithText(TextFormField, 'Tipo de vacuna'),
+    );
+    expect(vacField.enabled, isFalse);
+
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Nombre de la mascota *'),
+      'Kira Editada',
+    );
+    final saveBtn = find.widgetWithText(ElevatedButton, 'Guardar');
+    await tester.scrollUntilVisible(
+      saveBtn,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(saveBtn);
+    await tester.pumpAndSettle();
+
+    final saved = petProvider.getPetById(7701)!;
+    expect(saved.name, 'Kira Editada');
+    expect(saved.prescriptions.length, 1);
+    expect(saved.vaccineType, 'Rabia Certificada');
+  });
+
+  testWidgets('ViewPetScreen integrates PrescriptionsWidget & PetMessagesWidget with vet/owner role gating', (tester) async {
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    await session.saveToken('tok_vet');
+    final rx = Prescription(
+      id: 'rx_view_1',
+      vetId: 'usr_vet',
+      vetName: 'Dr. Ruiz',
+      clinicName: 'VetCare',
+      diagnosis: 'Conjuntivitis',
+      items: [
+        PrescriptionItem(
+          id: 'i_view_1',
+          medicine: 'Colirio oftálmico',
+          dose: '2 gotas',
+          intervalHours: 8,
+          durationDays: 7,
+          isActive: true,
+        ),
+      ],
+      createdAt: '2026-12-02T09:00:00Z',
+      updatedAt: '2026-12-02T09:00:00Z',
+    );
+    final pet = Pet.empty().copyWith(
+      id: 6601,
+      ownerId: 'usr_owner',
+      linkedVetIds: ['usr_vet'],
+      shareCode: 'FP-VIEW6601',
+      name: 'Milo',
+      type: 'dog',
+      prescriptions: [rx],
+      pinnedByVetCount: 1,
+      pinnedNotes: const ['Post-op ojos'],
+      isPinned: true,
+      pinnedNote: 'Post-op ojos',
+    );
+
+    const vetUser = AppUser(
+      id: 'usr_vet',
+      name: 'Dr. Ruiz',
+      email: 'vet@test.com',
+      role: 'vet',
+      clinicName: 'VetCare',
+      createdAt: '2026-12-01T10:00:00Z',
+    );
+    const ownerUser = AppUser(
+      id: 'usr_owner',
+      name: 'Carlos',
+      email: 'carlos@test.com',
+      role: 'owner',
+      createdAt: '2026-12-01T10:00:00Z',
+    );
+    var loginAsOwner = false;
+
+    final api = ApiService(
+      client: MockClient((req) async {
+        if (req.url.path.endsWith('/auth/login')) {
+          final user = loginAsOwner ? ownerUser : vetUser;
+          return http.Response(
+            json.encode({
+              'token': loginAsOwner ? 'tok_owner' : 'tok_vet',
+              'user': user.toJson(),
+            }),
+            200,
+          );
+        }
+        if (req.url.path.endsWith('/pets/sync')) {
+          return http.Response(
+            json.encode({
+              'pets': [pet.toJson()],
+              'activePetIds': [6601],
+              'deletedIds': [],
+              'messages': [],
+            }),
+            200,
+          );
+        }
+        if (req.method == 'POST' && req.url.path.endsWith('/messages')) {
+          final body = json.decode(req.body) as Map<String, dynamic>;
+          return http.Response(
+            json.encode({
+              'message': {
+                'id': 'm_new',
+                'petId': 6601,
+                'senderId': 'usr_vet',
+                'senderName': 'Dr. Ruiz',
+                'senderRole': 'vet',
+                'body': body['body'],
+                'readBy': ['usr_vet'],
+                'createdAt': '2026-12-02T12:00:00Z',
+              },
+            }),
+            201,
+          );
+        }
+        return http.Response('{}', 200);
+      }),
+      sessionStorage: session,
+    );
+    final media = MediaStorageService(baseDirProvider: () async => tempDir);
+    final storage = StorageService(
+      baseDirProvider: () async => tempDir,
+      mediaStorage: media,
+    );
+
+    final auth = AuthProvider(apiService: api, sessionStorage: session);
+    await auth.login(email: 'vet@test.com', password: 'Password123');
+    final petProvider = PetProvider(
+      storageService: storage,
+      mediaStorage: media,
+      apiService: api,
+    );
+    await petProvider.setActiveUser(vetUser);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: auth),
+          ChangeNotifierProvider<PetProvider>.value(value: petProvider),
+        ],
+        child: const MaterialApp(
+          home: ViewPetScreen(petId: 6601),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(PrescriptionsWidget), findsOneWidget);
+    expect(find.byType(PetMessagesWidget), findsOneWidget);
+    expect(find.text('Emitir récipe'), findsOneWidget);
+    expect(find.text('PDF Récipe'), findsOneWidget);
+    expect(find.textContaining('En observación'), findsWidgets);
+
+    // Vet can send message via PetMessagesWidget
+    await tester.scrollUntilVisible(
+      find.byType(PetMessagesWidget),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Escribe un aviso corto...'),
+      'Aplicar compresa tibia',
+    );
+    await tester.tap(find.byTooltip('Enviar aviso'));
+    await tester.pumpAndSettle();
+    expect(find.text('Aplicar compresa tibia'), findsOneWidget);
+
+    // Owner view hides 'Emitir récipe' and shows owner treatment alarm badge
+    loginAsOwner = true;
+    await auth.login(email: 'carlos@test.com', password: 'Password123');
+    await petProvider.setActiveUser(ownerUser);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: auth),
+          ChangeNotifierProvider<PetProvider>.value(value: petProvider),
+        ],
+        child: const MaterialApp(
+          home: ViewPetScreen(petId: 6601),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Emitir récipe'), findsNothing);
+    expect(find.text('PDF Récipe'), findsOneWidget);
+    expect(find.textContaining('Alarma activa cada 8h'), findsOneWidget);
   });
 }

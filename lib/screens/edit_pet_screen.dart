@@ -212,6 +212,12 @@ class _EditPetScreenState extends State<EditPetScreen> {
           phone: _emergencyPhoneController.text.trim(),
           address: _emergencyAddressController.text.trim(),
         ),
+        prescriptions: List.of(_currentPet?.prescriptions ?? const []),
+        clinicalLocks: _currentPet?.clinicalLocks ?? const ClinicalLocks(),
+        isPinned: _currentPet?.isPinned ?? false,
+        pinnedNote: _currentPet?.pinnedNote ?? '',
+        pinnedByVetCount: _currentPet?.pinnedByVetCount ?? 0,
+        pinnedNotes: List.of(_currentPet?.pinnedNotes ?? const []),
         ownerUpdatedAt: _currentPet?.ownerUpdatedAt ?? '',
         clinicalUpdatedAt: _currentPet?.clinicalUpdatedAt ?? '',
         updatedAt: _currentPet?.updatedAt ?? '',
@@ -267,9 +273,46 @@ class _EditPetScreenState extends State<EditPetScreen> {
     super.dispose();
   }
 
+  Widget _buildVetLockBanner(String vetName) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(top: 8, bottom: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: scheme.primaryContainer.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: scheme.primary.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.verified_user_rounded, size: 18, color: scheme.primary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              vetName.isNotEmpty
+                  ? 'Certificado por veterinario ($vetName) · Solo lectura'
+                  : 'Certificado por veterinario · Solo lectura',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: scheme.onPrimaryContainer,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
+    final isVetAccount =
+        Provider.of<PetProvider>(context, listen: false).isActiveUserVet;
+    final locks = _currentPet?.clinicalLocks ?? const ClinicalLocks();
+    final vaccineLocked = _isEditing && !isVetAccount && locks.vaccineByVet;
+    final dewormingLocked =
+        _isEditing && !isVetAccount && locks.dewormingByVet;
     return Scaffold(
       appBar: AppBar(
         title: Text(_isEditing ? 'Editar Mascota' : 'Nueva Mascota'),
@@ -395,10 +438,14 @@ class _EditPetScreenState extends State<EditPetScreen> {
                     const SizedBox(height: 24),
 
                     _buildSectionTitle('Vacunación'),
-                    const SizedBox(height: 16),
+                    if (vaccineLocked)
+                      _buildVetLockBanner(locks.vaccineVetName)
+                    else
+                      const SizedBox(height: 16),
                     _buildDateField(
                       controller: _lastVaccineDateController,
                       label: 'Fecha de última vacuna',
+                      enabled: !vaccineLocked,
                       onTap: () => _pickDate(
                         _lastVaccineDateController,
                         firstDate: DateTime(2000),
@@ -414,6 +461,7 @@ class _EditPetScreenState extends State<EditPetScreen> {
                       controller: _nextVaccineDateController,
                       label: 'Fecha de próxima vacuna',
                       helper: 'Se propone 1 año después; puedes cambiarla',
+                      enabled: !vaccineLocked,
                       onTap: () => _pickDate(
                         _nextVaccineDateController,
                         firstDate: DateTime(2000),
@@ -423,6 +471,7 @@ class _EditPetScreenState extends State<EditPetScreen> {
                     const SizedBox(height: 16),
                     TextFormField(
                       controller: _vaccineTypeController,
+                      enabled: !vaccineLocked,
                       decoration:
                           const InputDecoration(labelText: 'Tipo de vacuna'),
                     ),
@@ -430,14 +479,18 @@ class _EditPetScreenState extends State<EditPetScreen> {
                     const Text('Carnet de vacunación',
                         style: TextStyle(fontWeight: FontWeight.w500)),
                     const SizedBox(height: 8),
-                    _buildVaccineCard(),
+                    _buildVaccineCard(enabled: !vaccineLocked),
                     const SizedBox(height: 24),
 
                     _buildSectionTitle('Desparasitación'),
-                    const SizedBox(height: 16),
+                    if (dewormingLocked)
+                      _buildVetLockBanner(locks.dewormingVetName)
+                    else
+                      const SizedBox(height: 16),
                     _buildDateField(
                       controller: _lastDewormingDateController,
                       label: 'Fecha de última desparasitación',
+                      enabled: !dewormingLocked,
                       onTap: () => _pickDate(
                         _lastDewormingDateController,
                         firstDate: DateTime(2000),
@@ -453,6 +506,7 @@ class _EditPetScreenState extends State<EditPetScreen> {
                       controller: _nextDewormingDateController,
                       label: 'Fecha de próxima desparasitación',
                       helper: 'Se propone 6 meses después; puedes cambiarla',
+                      enabled: !dewormingLocked,
                       onTap: () => _pickDate(
                         _nextDewormingDateController,
                         firstDate: DateTime(2000),
@@ -462,6 +516,7 @@ class _EditPetScreenState extends State<EditPetScreen> {
                     const SizedBox(height: 16),
                     TextFormField(
                       controller: _dewormingProductController,
+                      enabled: !dewormingLocked,
                       decoration: const InputDecoration(
                           labelText: 'Producto de desparasitación'),
                     ),
@@ -574,14 +629,14 @@ class _EditPetScreenState extends State<EditPetScreen> {
     );
   }
 
-  Widget _buildVaccineCard() {
+  Widget _buildVaccineCard({bool enabled = true}) {
     final scheme = Theme.of(context).colorScheme;
     final hasImage =
         _vaccineCardBase64.isNotEmpty || _vaccineCardLocalPath.isNotEmpty;
     return Stack(
       children: [
         GestureDetector(
-          onTap: () => _showImagePickerDialog(isPetImage: false),
+          onTap: enabled ? () => _showImagePickerDialog(isPetImage: false) : null,
           child: Container(
             height: 160,
             width: double.infinity,
@@ -603,8 +658,12 @@ class _EditPetScreenState extends State<EditPetScreen> {
                       Icon(Icons.add_photo_alternate_rounded,
                           size: 44, color: scheme.onSurfaceVariant),
                       const SizedBox(height: 6),
-                      Text('Toca para agregar una foto',
-                          style: TextStyle(color: scheme.onSurfaceVariant)),
+                      Text(
+                        enabled
+                            ? 'Toca para agregar una foto'
+                            : 'Carnet bloqueado por certificación veterinaria',
+                        style: TextStyle(color: scheme.onSurfaceVariant),
+                      ),
                     ],
                   ),
                 ),
@@ -612,7 +671,7 @@ class _EditPetScreenState extends State<EditPetScreen> {
             ),
           ),
         ),
-        if (hasImage)
+        if (hasImage && enabled)
           Positioned(
             right: 6,
             top: 6,

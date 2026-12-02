@@ -8,10 +8,10 @@ import 'package:ficha_pet/screens/notifications_screen.dart';
 import 'package:ficha_pet/screens/profile_screen.dart';
 import 'package:ficha_pet/screens/qr_scanner_screen.dart';
 import 'package:ficha_pet/screens/view_pet_screen.dart';
+import 'package:ficha_pet/models/pet.dart';
 import 'package:ficha_pet/utils/app_config.dart';
 import 'package:ficha_pet/utils/app_theme.dart';
 import 'package:ficha_pet/widgets/pet_card.dart';
-import 'package:ficha_pet/widgets/reminder_card.dart';
 
 class DashboardScreen extends StatefulWidget {
   final bool? showDevControls;
@@ -24,6 +24,7 @@ class DashboardScreen extends StatefulWidget {
 
 class _DashboardScreenState extends State<DashboardScreen> {
   String _query = '';
+  String _clinicalFilter = 'all';
   int _selectedTab = 0;
 
   bool get _isDev => widget.showDevControls ?? AppConfig.devMode;
@@ -388,74 +389,109 @@ class _DashboardScreenState extends State<DashboardScreen> {
       return const Center(child: CircularProgressIndicator());
     }
 
-    final reminders = provider.getReminders();
     final query = _query.trim().toLowerCase();
-    final pets = query.isEmpty
-        ? provider.pets
-        : provider.pets
-            .where((p) =>
-                p.name.toLowerCase().contains(query) ||
-                p.breed.toLowerCase().contains(query))
-            .toList();
+    final orderedPets = provider.sortedPets;
+    final pets = orderedPets.where((p) {
+      if (_clinicalFilter == 'pinned' && !provider.isPetPinnedForUser(p)) {
+        return false;
+      }
+      if (_clinicalFilter == 'alerts' &&
+          provider.remindersForPet(p.id).isEmpty) {
+        return false;
+      }
+      if (_clinicalFilter == 'messages' &&
+          provider.unreadMessagesCountForPet(p.id) == 0 &&
+          provider.messagesForPet(p.id).isEmpty) {
+        return false;
+      }
+      if (query.isEmpty) return true;
+      final inBasic = p.name.toLowerCase().contains(query) ||
+          p.breed.toLowerCase().contains(query) ||
+          p.shareCode.toLowerCase().contains(query) ||
+          p.emergencyContact.name.toLowerCase().contains(query);
+      if (inBasic) return true;
+      return p.prescriptions.any(
+        (rx) =>
+            rx.diagnosis.toLowerCase().contains(query) ||
+            rx.items.any((it) => it.medicine.toLowerCase().contains(query)),
+      );
+    }).toList();
 
     return RefreshIndicator(
       onRefresh: provider.loadPets,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
         children: [
-          if (provider.isActiveUserVet) ...[
-            _buildVetBanner(context, provider, scheme),
-            const SizedBox(height: 18),
-          ],
-          if (reminders.isNotEmpty) ...[
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Recordatorios Importantes',
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Text(
+                  provider.isActiveUserVet
+                      ? 'Pacientes Vinculados (${provider.pets.length})'
+                      : 'Mis Mascotas (${provider.pets.length})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 20,
+                    fontSize: 22,
                     fontWeight: FontWeight.w800,
                     color: scheme.onSurface,
                   ),
                 ),
-                TextButton.icon(
-                  onPressed: () => setState(() => _selectedTab = 1),
-                  icon: const Icon(Icons.notifications_active_rounded, size: 18),
-                  label: const Text('Configurar Push'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            ...reminders.map((reminder) => ReminderCard(
-                  reminder: reminder,
-                  onTap: () => _openPet(reminder.pet.id),
-                )),
-            const SizedBox(height: 20),
-          ],
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                provider.isActiveUserVet
-                    ? 'Pacientes Vinculados (${provider.pets.length})'
-                    : 'Mis Mascotas (${provider.pets.length})',
-                style: TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w800,
-                  color: scheme.onSurface,
-                ),
               ),
+              if (provider.totalUnreadMessagesCount > 0)
+                Chip(
+                  avatar: Icon(
+                    Icons.mark_chat_unread_rounded,
+                    size: 16,
+                    color: scheme.primary,
+                  ),
+                  label: Text('${provider.totalUnreadMessagesCount} avisos'),
+                ),
             ],
           ),
-          if (provider.pets.length > 2) ...[
+          if (provider.pets.isNotEmpty) ...[
             const SizedBox(height: 12),
             TextField(
               decoration: const InputDecoration(
-                hintText: 'Buscar por nombre o raza',
+                hintText: 'Buscar mascota, raza o código',
                 prefixIcon: Icon(Icons.search_rounded),
               ),
               onChanged: (v) => setState(() => _query = v),
+            ),
+            const SizedBox(height: 10),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  FilterChip(
+                    label: const Text('Todos'),
+                    selected: _clinicalFilter == 'all',
+                    onSelected: (_) => setState(() => _clinicalFilter = 'all'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilterChip(
+                    label: const Text('En observación'),
+                    selected: _clinicalFilter == 'pinned',
+                    onSelected: (_) =>
+                        setState(() => _clinicalFilter = 'pinned'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilterChip(
+                    label: const Text('Con alertas'),
+                    selected: _clinicalFilter == 'alerts',
+                    onSelected: (_) =>
+                        setState(() => _clinicalFilter = 'alerts'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilterChip(
+                    label: const Text('Avisos'),
+                    selected: _clinicalFilter == 'messages',
+                    onSelected: (_) =>
+                        setState(() => _clinicalFilter = 'messages'),
+                  ),
+                ],
+              ),
             ),
           ],
           const SizedBox(height: 14),
@@ -466,7 +502,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               padding: const EdgeInsets.all(32),
               child: Center(
                 child: Text(
-                  'No hay mascotas que coincidan con la búsqueda',
+                  'No hay mascotas que coincidan con la búsqueda o filtro',
                   style: TextStyle(color: scheme.onSurfaceVariant),
                 ),
               ),
@@ -490,8 +526,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             width: itemWidth,
                             child: PetCard(
                               pet: pet,
+                              reminders: provider.remindersForPet(pet.id),
+                              unreadMessagesCount:
+                                  provider.unreadMessagesCountForPet(pet.id),
+                              isPinnedOverride:
+                                  provider.isPetPinnedForUser(pet),
                               onTap: () => _openPet(pet.id),
                               onEdit: () => _editPet(pet.id),
+                              onTogglePin: provider.isActiveUserVet &&
+                                      pet.id != null
+                                  ? () => _quickTogglePin(context, provider, pet)
+                                  : null,
                             ),
                           ))
                       .toList(),
@@ -577,75 +622,48 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
-  Widget _buildVetBanner(
+  Future<void> _quickTogglePin(
     BuildContext context,
     PetProvider provider,
-    ColorScheme scheme,
-  ) {
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            scheme.primaryContainer,
-            scheme.tertiaryContainer,
-          ],
-        ),
-        borderRadius: BorderRadius.circular(28),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: scheme.primary,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Icon(
-                  Icons.qr_code_scanner_rounded,
-                  color: scheme.onPrimary,
-                  size: 26,
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Panel Veterinario',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: scheme.onPrimaryContainer,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Escanea el QR de la mascota para vincular su historia clínica con sincronización bidireccional.',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color:
-                            scheme.onPrimaryContainer.withValues(alpha: 0.88),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+    Pet pet,
+  ) async {
+    if (pet.id == null) return;
+    if (pet.isPinned) {
+      await provider.toggleVetPin(pet.id!, isPinned: false);
+      return;
+    }
+    final controller = TextEditingController(text: pet.pinnedNote);
+    final note = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('Anclar a ${pet.name} en observación'),
+        content: TextField(
+          controller: controller,
+          decoration: const InputDecoration(
+            labelText: 'Nota clínica de observación (opcional)',
+            hintText: 'Ej: Post-operatorio 48h',
           ),
-          const SizedBox(height: 14),
-          FilledButton.icon(
-            onPressed: () => _openVetQRScanner(context, provider),
-            icon: const Icon(Icons.qr_code_scanner_rounded),
-            label: const Text('Escanear QR / Ingresar Código'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text),
+            child: const Text('Anclar'),
           ),
         ],
       ),
     );
+    controller.dispose();
+    if (note != null) {
+      await provider.toggleVetPin(
+        pet.id!,
+        isPinned: true,
+        pinnedNote: note,
+      );
+    }
   }
 
   Future<void> _openVetQRScanner(

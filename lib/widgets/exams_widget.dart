@@ -63,6 +63,9 @@ class _ExamsWidgetState extends State<ExamsWidget> {
         type: 'image/jpeg',
         data: '',
         localPath: savedPath,
+        authorRole: provider.isActiveUserVet ? 'vet' : 'owner',
+        authorId: provider.activeUserId,
+        authorName: provider.activeUserName,
       );
 
       if (!mounted) return;
@@ -87,6 +90,8 @@ class _ExamsWidgetState extends State<ExamsWidget> {
   }
 
   Future<void> _deleteExam(ExamFile exam) async {
+    final provider = Provider.of<PetProvider>(context, listen: false);
+    if (exam.isVetAuthored && !provider.isActiveUserVet) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -207,22 +212,44 @@ class _ExamsWidgetState extends State<ExamsWidget> {
                   ),
                 )
               else
-                ...exams.map((exam) => ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(Icons.insert_drive_file_rounded,
-                          color: scheme.primary),
-                      title: Text(
-                        exam.name,
-                        style: TextStyle(color: scheme.onSurface),
-                      ),
-                      onTap: () => _previewExam(exam),
-                      trailing: IconButton(
-                        tooltip: 'Eliminar',
-                        icon: Icon(Icons.delete_outline_rounded,
-                            color: scheme.onSurfaceVariant, size: 20),
-                        onPressed: _saving ? null : () => _deleteExam(exam),
-                      ),
-                    )),
+                ...exams.map((exam) {
+                  final isVet = Provider.of<PetProvider>(context).isActiveUserVet;
+                  final canDelete = !exam.isVetAuthored || isVet;
+                  return ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.insert_drive_file_rounded,
+                        color: scheme.primary),
+                    title: Text(
+                      exam.name,
+                      style: TextStyle(color: scheme.onSurface),
+                    ),
+                    subtitle: exam.isVetAuthored
+                        ? Text(
+                            exam.authorName.isNotEmpty
+                                ? 'Certificado · ${exam.authorName}'
+                                : 'Certificado · Veterinario',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: scheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          )
+                        : null,
+                    onTap: () => _previewExam(exam),
+                    trailing: canDelete
+                        ? IconButton(
+                            tooltip: 'Eliminar',
+                            icon: Icon(Icons.delete_outline_rounded,
+                                color: scheme.onSurfaceVariant, size: 20),
+                            onPressed: _saving ? null : () => _deleteExam(exam),
+                          )
+                        : Icon(
+                            Icons.lock_outline_rounded,
+                            size: 18,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                  );
+                }),
             ],
           ),
         ),

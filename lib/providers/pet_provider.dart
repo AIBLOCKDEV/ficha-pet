@@ -624,14 +624,18 @@ class PetProvider with ChangeNotifier {
     required List<MedicalHistoryEntry> incoming,
   }) {
     final vetEntries = existing.where((e) => e.isVetAuthored).toList();
+    final vetIds = {for (final e in vetEntries) e.id};
     final vetKeys = {for (final e in vetEntries) '${e.date}::${e.text}'};
     final ownerEntries = <MedicalHistoryEntry>[];
     for (final e in incoming) {
-      if (vetKeys.contains('${e.date}::${e.text}')) continue;
+      if (vetIds.contains(e.id) || vetKeys.contains('${e.date}::${e.text}')) {
+        continue;
+      }
       final safeText =
           e.text.startsWith('[Vet:') ? e.text.replaceFirst('[Vet:', '[Nota:') : e.text;
       ownerEntries.add(
         MedicalHistoryEntry(
+          id: e.id,
           date: e.date,
           text: safeText,
           authorRole: 'owner',

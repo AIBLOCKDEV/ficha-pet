@@ -13,6 +13,8 @@ import 'package:ficha_pet/widgets/weight_chart.dart';
 import 'package:ficha_pet/widgets/medical_history_widget.dart';
 import 'package:ficha_pet/widgets/exams_widget.dart';
 import 'package:ficha_pet/widgets/care_assistant_widget.dart';
+import 'package:ficha_pet/widgets/prescriptions_widget.dart';
+import 'package:ficha_pet/widgets/pet_messages_widget.dart';
 import 'package:ficha_pet/services/pdf_service.dart';
 import 'package:ficha_pet/services/qr_service.dart';
 
@@ -179,7 +181,7 @@ class ViewPetScreen extends StatelessWidget {
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
-                                  onPressed: isLinkedPatient
+                                    onPressed: isLinkedPatient
                                       ? null
                                       : () => _showLinkedVetsDialog(
                                             context,
@@ -187,8 +189,71 @@ class ViewPetScreen extends StatelessWidget {
                                             pet,
                                           ),
                                 ),
+                              if (isVet && pet.id != null)
+                                ActionChip(
+                                  avatar: Icon(
+                                    pet.isPinned
+                                        ? Icons.push_pin_rounded
+                                        : Icons.push_pin_outlined,
+                                    size: 16,
+                                    color: pet.isPinned
+                                        ? scheme.onTertiaryContainer
+                                        : scheme.primary,
+                                  ),
+                                  backgroundColor: pet.isPinned
+                                      ? scheme.tertiaryContainer
+                                      : null,
+                                  label: Text(
+                                    pet.isPinned
+                                        ? 'En observación'
+                                        : 'Anclar en observación',
+                                  ),
+                                  onPressed: () =>
+                                      _showPinDialog(context, provider, pet),
+                                ),
                             ],
                           ),
+                          if (pet.isPinned || pet.pinnedByVetCount > 0) ...[
+                            const SizedBox(height: 12),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.tertiaryContainer
+                                    .withValues(alpha: 0.75),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: scheme.tertiary.withValues(alpha: 0.5),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.visibility_rounded,
+                                    size: 18,
+                                    color: scheme.onTertiaryContainer,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      pet.pinnedNote.isNotEmpty
+                                          ? 'En observación: ${pet.pinnedNote}'
+                                          : (pet.pinnedNotes.isNotEmpty
+                                              ? 'En observación: ${pet.pinnedNotes.join(" · ")}'
+                                              : 'Paciente en observación médica'),
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        color: scheme.onTertiaryContainer,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -312,6 +377,16 @@ class ViewPetScreen extends StatelessWidget {
                     WeightChart(weightHistory: pet.weightHistory),
                     const SizedBox(height: 24),
 
+                    _buildSectionTitle(context, 'Récipes e Indicaciones'),
+                    const SizedBox(height: 12),
+                    PrescriptionsWidget(pet: pet),
+                    const SizedBox(height: 24),
+
+                    _buildSectionTitle(context, 'Avisos Veterinario y Tutor'),
+                    const SizedBox(height: 12),
+                    PetMessagesWidget(pet: pet),
+                    const SizedBox(height: 24),
+
                     _buildSectionTitle(context, 'Historial Médico'),
                     const SizedBox(height: 12),
                     MedicalHistoryWidget(pet: pet),
@@ -362,6 +437,58 @@ class ViewPetScreen extends StatelessWidget {
         );
       },
     );
+  }
+
+  Future<void> _showPinDialog(
+    BuildContext context,
+    PetProvider provider,
+    Pet pet,
+  ) async {
+    if (pet.id == null) return;
+    final controller = TextEditingController(text: pet.pinnedNote);
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(pet.isPinned
+            ? 'Paciente en observación'
+            : 'Anclar en observación'),
+        content: TextField(
+          controller: controller,
+          decoration: const InputDecoration(
+            labelText: 'Motivo o nota de observación',
+            hintText: 'Ej: Post-operatorio 48h, hidratación',
+          ),
+        ),
+        actions: [
+          if (pet.isPinned)
+            TextButton(
+              onPressed: () async {
+                Navigator.pop(dialogContext, false);
+                await provider.toggleVetPin(pet.id!, isPinned: false);
+              },
+              child: const Text('Quitar anclaje'),
+            )
+          else
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancelar'),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Guardar'),
+          ),
+        ],
+      ),
+    );
+    final note = controller.text;
+    controller.dispose();
+    if (result == true) {
+      await provider.toggleVetPin(
+        pet.id!,
+        isPinned: true,
+        pinnedNote: note,
+      );
+    }
   }
 
   Future<void> _call(BuildContext context, String phone) async {

@@ -42,19 +42,29 @@ class _MedicalHistoryWidgetState extends State<MedicalHistoryWidget> {
 
     final auth = Provider.of<AuthProvider>(context, listen: false);
     final user = auth.currentUser;
-    final entryText = (user != null && user.isVet)
-        ? '[Vet: ${user.name}${user.clinicName.isNotEmpty ? " · ${user.clinicName}" : ""}] $rawText'
+    final isVet = user?.isVet ?? false;
+    final entryText = isVet
+        ? '[Vet: ${user!.name}${user.clinicName.isNotEmpty ? " · ${user.clinicName}" : ""}] $rawText'
         : rawText;
 
     await _save([
       ...widget.pet.medicalHistory,
       MedicalHistoryEntry(
-          date: DateTime.now().toIso8601String(), text: entryText),
+        date: DateTime.now().toIso8601String(),
+        text: entryText,
+        authorRole: isVet ? 'vet' : 'owner',
+        authorId: user?.id ?? '',
+        authorName: user?.name ?? '',
+      ),
     ], 'Entrada agregada y sincronizada');
     if (mounted) _entryController.clear();
   }
 
   Future<void> _deleteEntry(MedicalHistoryEntry entry) async {
+    final isVet =
+        Provider.of<AuthProvider>(context, listen: false).currentUser?.isVet ??
+            false;
+    if (entry.isVetAuthored && !isVet) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -133,11 +143,13 @@ class _MedicalHistoryWidgetState extends State<MedicalHistoryWidget> {
                 )
               else
                 ...history.reversed.map((entry) {
-                  final isVetEntry = entry.text.startsWith('[Vet:');
+                  final isVetEntry = entry.isVetAuthored;
+                  final canDelete = !isVetEntry || isVet;
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 12),
                     child: Container(
-                      padding: const EdgeInsets.fromLTRB(14, 10, 6, 12),
+                      padding: EdgeInsets.fromLTRB(
+                          14, 10, canDelete ? 6 : 14, 12),
                       decoration: BoxDecoration(
                         color: isVetEntry
                             ? scheme.primaryContainer.withValues(alpha: 0.35)
@@ -157,7 +169,10 @@ class _MedicalHistoryWidgetState extends State<MedicalHistoryWidget> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Row(
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
                                     if (isVetEntry) ...[
                                       Icon(
@@ -165,7 +180,27 @@ class _MedicalHistoryWidgetState extends State<MedicalHistoryWidget> {
                                         size: 14,
                                         color: scheme.primary,
                                       ),
-                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 1,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: scheme.primaryContainer,
+                                          borderRadius:
+                                              BorderRadius.circular(100),
+                                        ),
+                                        child: Text(
+                                          entry.authorName.isNotEmpty
+                                              ? 'Certificado · ${entry.authorName}'
+                                              : 'Certificado · Veterinario',
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w700,
+                                            color: scheme.onPrimaryContainer,
+                                          ),
+                                        ),
+                                      ),
                                     ],
                                     Text(
                                       formatDateTime(entry.date),
@@ -188,17 +223,18 @@ class _MedicalHistoryWidgetState extends State<MedicalHistoryWidget> {
                               ],
                             ),
                           ),
-                          IconButton(
-                            tooltip: 'Eliminar',
-                            visualDensity: VisualDensity.compact,
-                            icon: Icon(
-                              Icons.delete_outline_rounded,
-                              color: scheme.onSurfaceVariant,
-                              size: 20,
+                          if (canDelete)
+                            IconButton(
+                              tooltip: 'Eliminar',
+                              visualDensity: VisualDensity.compact,
+                              icon: Icon(
+                                Icons.delete_outline_rounded,
+                                color: scheme.onSurfaceVariant,
+                                size: 20,
+                              ),
+                              onPressed:
+                                  _saving ? null : () => _deleteEntry(entry),
                             ),
-                            onPressed:
-                                _saving ? null : () => _deleteEntry(entry),
-                          ),
                         ],
                       ),
                     ),

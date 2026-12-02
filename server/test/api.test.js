@@ -323,3 +323,125 @@ test('rate limiter ignores spoofed X-Forwarded-For unless trustProxy is enabled'
     await srvProxy.close();
   }
 });
+
+test('Review Focus #3: PATCH /api/pets/:id/pin and /messages enforce RBAC, validate bounds, and include messages in sync', async () => {
+  const srv = await startTestServer();
+  try {
+    const ownerReg = await reqJson(srv.baseUrl, 'POST', '/api/auth/register', {
+      body: { name: 'Ana', email: 'ana2@fichapet.com', password: 'Password123', role: 'owner' },
+    });
+    const vetReg = await reqJson(srv.baseUrl, 'POST', '/api/auth/register', {
+      body: { name: 'Dr. Leo', email: 'leo@fichapet.com', password: 'Password123', role: 'vet' },
+    });
+    const otherVetReg = await reqJson(srv.baseUrl, 'POST', '/api/auth/register', {
+      body: { name: 'Dr. X', email: 'drx@fichapet.com', password: 'Password123', role: 'vet' },
+    });
+    const ownerToken = ownerReg.json.token;
+    const vetToken = vetReg.json.token;
+    const otherVetToken = otherVetReg.json.token;
+
+    await reqJson(srv.baseUrl, 'PUT', '/api/pets/66001', {
+      token: ownerToken,
+      body: {
+        pet: {
+          id: 66001,
+          shareCode: 'FP-MSG66001',
+          name: 'Coco',
+          type: 'dog',
+          ownerUpdatedAt: '2026-12-02T10:00:00Z',
+          clinicalUpdatedAt: '2026-12-02T10:00:00Z',
+        },
+      },
+    });
+    await reqJson(srv.baseUrl, 'POST', '/api/vet/link', {
+      token: vetToken,
+      body: { shareCode: 'FP-MSG66001' },
+    });
+
+    // Owner and unlinked vet cannot pin
+    const ownerPin = await reqJson(srv.baseUrl, 'PATCH', '/api/pets/66001/pin', {
+      token: ownerToken,
+      body: { isPinned: true, note: 'No permitido' },
+    });
+    assert.equal(ownerPin.status, 403);
+    const otherVetPin = await reqJson(srv.baseUrl, 'PATCH', '/api/pets/66001/pin', {
+      token: otherVetToken,
+      body: { isPinned: true },
+    });
+    assert.equal(otherVetPin.status, 403);
+
+    // Linked vet pins
+    const vetPin = await reqJson(srv.baseUrl, 'PATCH', '/api/pets/66001/pin', {
+      token: vetToken,
+      body: { isPinned: true, note: 'Observación 24h' },
+    });
+    assert.equal(vetPin.status, 200);
+    assert.equal(vetPin.json.pet.isPinned, true);
+    assert.equal(vetPin.json.pet.pinnedNote, 'Observación 24h');
+
+    // Empty or oversized message returns 400
+    const badMsg = await reqJson(srv.baseUrl, 'POST', '/api/pets/66001/messages', {
+      token: ownerToken,
+      body: { body: '   ' },
+    });
+    assert.equal(badMsg.status, 400);
+    const longMsg = await reqJson(srv.baseUrl, 'POST', '/api/pets/66001/messages', {
+      token: ownerToken,
+      body: { body: 'a'.repeat(501) },
+    });
+    assert.equal(longMsg.status, 400);
+
+    // Owner sends message -> vet fetches in sync and marks read
+    const sent = await reqJson(srv.baseUrl, 'POST', '/api/pets/66001/messages', {
+      token: ownerToken,
+      body: { body: 'Ya recibió la primera dosis' },
+    });
+    assert.equal(sent.status, 201);
+    assert.equal(sent.json.message.body, 'Ya recibió la primera dosis');
+
+    const vetSync = await reqJson(srv.baseUrl, 'POST', '/api/pets/sync', {
+      token: vetToken,
+      body: { deletedIds: [] },
+    });
+    assert.equal(vetSync.status, 200);
+    assert.equal(vetSync.json.messages.length, 1);
+    assert.equal(vetSync.json.pets[0].isPinned, true);
+
+    const markRead = await reqJson(srv.baseUrl, 'POST', '/api/pets/66001/messages/read', {
+      token: vetToken,
+      body: {},
+    });
+    assert.equal(markRead.status, 200);
+
+    const fetched = await reqJson(srv.baseUrl, 'GET', '/api/pets/66001/messages', {
+      token: vetToken,
+    });
+    assert.equal(fetched.status, 200);
+    assert.ok(fetched.json.messages[0].readBy.includes(vetReg.json.user.id));
+
+    // Owner revokes vet -> 403 on pin and messages
+    await reqJson(srv.baseUrl, 'DELETE', `/api/pets/66001/vets/${vetReg.json.user.id}`, {
+      token: ownerToken,
+    });
+    assert.equal(
+      (await reqJson(srv.baseUrl, 'PATCH', '/api/pets/66001/pin', {
+        token: vetToken,
+        body: { isPinned: false },
+      })).status,
+      403
+    );
+    assert.equal(
+      (await reqJson(srv.baseUrl, 'GET', '/api/pets/66001/messages', { token: vetToken })).status,
+      403
+    );
+    assert.equal(
+      (await reqJson(srv.baseUrl, 'POST', '/api/pets/66001/messages', {
+        token: vetToken,
+        body: { body: 'Hola' },
+      })).status,
+      403
+    );
+  } finally {
+    await srv.close();
+  }
+});

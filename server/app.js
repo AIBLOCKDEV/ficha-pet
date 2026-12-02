@@ -82,7 +82,7 @@ function createApp({
     };
     if (corsOrigin) {
       headers['Access-Control-Allow-Origin'] = corsOrigin;
-      headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS';
+      headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
       headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization';
     }
     res.writeHead(status, headers);
@@ -244,6 +244,67 @@ function createApp({
         }
         store.unlinkVetFromPet(targetVetId, petId);
         return sendJson(res, 200, { unlinked: true, petId, vetId: targetVetId });
+      }
+
+      const pinMatch = pathname.match(/^\/api\/pets\/(\d+)\/pin$/);
+      if (req.method === 'PATCH' && pinMatch) {
+        const user = requireAuth(req);
+        const petId = Number(pinMatch[1]);
+        if (user.role !== 'vet' || !store.isVetLinked(user.id, petId)) {
+          throw new HttpError(403, 'Solo veterinarios vinculados pueden anclar este paciente');
+        }
+        const body = await parseJsonBody(req, maxBodyBytes);
+        const updated = store.setVetPin(user.id, petId, {
+          isPinned: body.isPinned === true,
+          note: typeof body.note === 'string' ? body.note : '',
+        });
+        if (!updated) {
+          throw new HttpError(404, 'Mascota no encontrada');
+        }
+        return sendJson(res, 200, { pet: updated });
+      }
+
+      const messagesReadMatch = pathname.match(/^\/api\/pets\/(\d+)\/messages\/read$/);
+      if (req.method === 'POST' && messagesReadMatch) {
+        const user = requireAuth(req);
+        const petId = Number(messagesReadMatch[1]);
+        const pet = store.findPetById(petId);
+        if (!pet || (pet.ownerId !== user.id && !store.isVetLinked(user.id, petId))) {
+          throw new HttpError(403, 'Sin acceso a los avisos de esta mascota');
+        }
+        const updated = store.markPetMessagesRead(petId, user.id);
+        return sendJson(res, 200, { updated });
+      }
+
+      const messagesMatch = pathname.match(/^\/api\/pets\/(\d+)\/messages$/);
+      if (messagesMatch) {
+        const user = requireAuth(req);
+        const petId = Number(messagesMatch[1]);
+        const pet = store.findPetById(petId);
+        if (!pet || (pet.ownerId !== user.id && !store.isVetLinked(user.id, petId))) {
+          throw new HttpError(403, 'Sin acceso a los avisos de esta mascota');
+        }
+        if (req.method === 'GET') {
+          return sendJson(res, 200, { messages: store.listPetMessages(petId) });
+        }
+        if (req.method === 'POST') {
+          if (!rateLimiter(`msg:${user.id}:${getClientIp(req, { trustProxy })}`)) {
+            throw new HttpError(429, 'Demasiados mensajes enviados; espera unos minutos');
+          }
+          const body = await parseJsonBody(req, maxBodyBytes);
+          const text = typeof body.body === 'string' ? body.body.trim() : '';
+          if (!text || text.length > 500) {
+            throw new HttpError(400, 'El mensaje debe tener entre 1 y 500 caracteres');
+          }
+          const msg = store.createPetMessage({
+            petId,
+            senderId: user.id,
+            senderName: user.name,
+            senderRole: user.role,
+            body: text,
+          });
+          return sendJson(res, 201, { message: msg });
+        }
       }
 
       const petMatch = pathname.match(/^\/api\/pets\/(\d+)$/);

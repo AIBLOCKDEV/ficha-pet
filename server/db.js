@@ -30,7 +30,87 @@ function openDatabase(dbPath) {
   const schemaPath = path.join(__dirname, 'schema.sql');
   const ddl = fs.readFileSync(schemaPath, 'utf8');
   db.exec(ddl);
+  ensureColumn(db, 'pets', 'prescriptions_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'pets', 'clinical_locks_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, 'vet_patients', 'is_pinned', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'vet_patients', 'pinned_note', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'vet_patients', 'pinned_updated_at', "TEXT NOT NULL DEFAULT ''");
   return db;
+}
+
+function ensureColumn(db, table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+  }
+}
+
+function isVetHistoryEntry(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  if (entry.authorRole === 'vet') return true;
+  return String(entry.text || '').startsWith('[Vet:');
+}
+
+function isVetExamFile(exam) {
+  return Boolean(exam && typeof exam === 'object' && exam.authorRole === 'vet');
+}
+
+function normalizeClinicalLocks(raw) {
+  const obj = raw && typeof raw === 'object' ? raw : {};
+  return {
+    vaccineByVet: obj.vaccineByVet === true,
+    vaccineVetName: String(obj.vaccineVetName || ''),
+    dewormingByVet: obj.dewormingByVet === true,
+    dewormingVetName: String(obj.dewormingVetName || ''),
+  };
+}
+
+function sanitizePrescriptions(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((rx) => rx && typeof rx === 'object')
+    .map((rx) => ({
+      id: String(rx.id || `rx_${crypto.randomUUID()}`),
+      vetId: String(rx.vetId || ''),
+      vetName: String(rx.vetName || ''),
+      clinicName: String(rx.clinicName || ''),
+      diagnosis: String(rx.diagnosis || ''),
+      generalNotes: String(rx.generalNotes || ''),
+      createdAt: String(rx.createdAt || new Date().toISOString()),
+      updatedAt: String(rx.updatedAt || new Date().toISOString()),
+      items: Array.isArray(rx.items)
+        ? rx.items
+            .filter((it) => it && typeof it === 'object')
+            .map((it) => ({
+              id: String(it.id || `rxi_${crypto.randomUUID()}`),
+              medicine: String(it.medicine || ''),
+              dose: String(it.dose || ''),
+              intervalHours: Math.max(0, Number(it.intervalHours) || 0),
+              durationDays: Math.max(0, Number(it.durationDays) || 0),
+              startAt: String(it.startAt || ''),
+              notes: String(it.notes || ''),
+              isActive: it.isActive !== false,
+            }))
+        : [],
+    }));
+}
+
+function mergeHistoryPreservingVet(existingList, incomingList) {
+  const existingVet = (Array.isArray(existingList) ? existingList : []).filter(isVetHistoryEntry);
+  const vetIds = new Set(existingVet.map((e) => e.id).filter(Boolean));
+  const incomingOwner = (Array.isArray(incomingList) ? incomingList : []).filter(
+    (e) => e && typeof e === 'object' && !isVetHistoryEntry(e) && !vetIds.has(e.id)
+  );
+  return [...existingVet, ...incomingOwner];
+}
+
+function mergeExamsPreservingVet(existingExams, incomingExams) {
+  const existingVet = (Array.isArray(existingExams) ? existingExams : []).filter(isVetExamFile);
+  const vetIds = new Set(existingVet.map((e) => e.id).filter(Boolean));
+  const incomingOwner = (Array.isArray(incomingExams) ? incomingExams : []).filter(
+    (e) => e && typeof e === 'object' && !isVetExamFile(e) && !vetIds.has(e.id)
+  );
+  return [...existingVet, ...incomingOwner];
 }
 
 function parseJsonSafe(raw, fallback) {
@@ -203,12 +283,17 @@ class DbStore {
     return res.changes > 0;
   }
 
-  _hydratePetRow(row) {
+  _hydratePetRow(row, viewerUserId = '') {
     if (!row) return null;
     const vetRows = this.db
-      .prepare('SELECT vet_id FROM vet_patients WHERE pet_id = ? ORDER BY linked_at ASC')
+      .prepare('SELECT vet_id, is_pinned, pinned_note FROM vet_patients WHERE pet_id = ? ORDER BY linked_at ASC')
       .all(row.id);
     const linkedVetIds = vetRows.map((r) => r.vet_id);
+    const pinnedRows = vetRows.filter((r) => Number(r.is_pinned) === 1);
+    const viewerPin = viewerUserId
+      ? vetRows.find((r) => r.vet_id === String(viewerUserId))
+      : null;
+
     return {
       id: Number(row.id),
       ownerId: row.owner_id,
@@ -239,17 +324,25 @@ class DbStore {
         phone: '',
         address: '',
       }),
+      prescriptions: sanitizePrescriptions(parseJsonSafe(row.prescriptions_json, [])),
+      clinicalLocks: normalizeClinicalLocks(parseJsonSafe(row.clinical_locks_json, {})),
+      isPinned: viewerPin ? Number(viewerPin.is_pinned) === 1 : false,
+      pinnedNote: viewerPin ? String(viewerPin.pinned_note || '') : '',
+      pinnedByVetCount: pinnedRows.length,
+      pinnedNotes: pinnedRows
+        .map((r) => String(r.pinned_note || '').trim())
+        .filter(Boolean),
       ownerUpdatedAt: row.owner_updated_at,
       clinicalUpdatedAt: row.clinical_updated_at,
       updatedAt: row.updated_at,
     };
   }
 
-  findPetById(petId) {
+  findPetById(petId, viewerUserId = '') {
     const row = this.db
       .prepare('SELECT * FROM pets WHERE id = ?')
       .get(Number(petId));
-    return this._hydratePetRow(row);
+    return this._hydratePetRow(row, viewerUserId);
   }
 
   findPetByShareCode(shareCode) {
@@ -277,7 +370,7 @@ class DbStore {
          ORDER BY p.id ASC`
       )
       .all(String(userId), String(userId));
-    return rows.map((r) => this._hydratePetRow(r));
+    return rows.map((r) => this._hydratePetRow(r, userId));
   }
 
   _isTombstoned(ownerId, petId) {
@@ -327,6 +420,13 @@ class DbStore {
             }
           : { name: '', phone: '', address: '' };
 
+      const prescriptions = ownerUserIsVet(this, ownerId)
+        ? sanitizePrescriptions(incoming.prescriptions)
+        : [];
+      const clinicalLocks = normalizeClinicalLocks(
+        ownerUserIsVet(this, ownerId) ? incoming.clinicalLocks : {}
+      );
+
       this.db
         .prepare(
           `INSERT INTO pets (
@@ -334,8 +434,9 @@ class DbStore {
             last_vaccine_date, next_vaccine_date, vaccine_type,
             last_deworming_date, next_deworming_date, deworming_product,
             medical_history_json, weight_history_json, files_json, emergency_contact_json,
+            prescriptions_json, clinical_locks_json,
             owner_updated_at, clinical_updated_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           petId,
@@ -358,28 +459,49 @@ class DbStore {
           JSON.stringify(Array.isArray(incoming.weightHistory) ? incoming.weightHistory : []),
           JSON.stringify(files),
           JSON.stringify(emergency),
+          JSON.stringify(prescriptions),
+          JSON.stringify(clinicalLocks),
           String(inOwnerTs),
           String(inClinicalTs),
           nowIso
         );
-      return this.findPetById(petId);
+      return this.findPetById(petId, ownerId);
     }
+
+    const ownerIsVet = ownerUserIsVet(this, ownerId);
+    const locks = normalizeClinicalLocks(existing.clinicalLocks);
+    const allowOwnerVaccine = ownerIsVet || !locks.vaccineByVet;
+    const allowOwnerDeworming = ownerIsVet || !locks.dewormingByVet;
 
     const updateOwnerFields = isNewerIso(inOwnerTs, existing.ownerUpdatedAt);
     const updateClinicalFields = isNewerIso(inClinicalTs, existing.clinicalUpdatedAt);
 
     const incomingFiles = incoming.files && typeof incoming.files === 'object' ? incoming.files : {};
+    const mergedExams = updateClinicalFields
+      ? (ownerIsVet
+          ? (Array.isArray(incomingFiles.exams) ? incomingFiles.exams : existing.files.exams)
+          : mergeExamsPreservingVet(existing.files.exams, incomingFiles.exams))
+      : existing.files.exams;
     const mergedFiles = {
       petImage: updateOwnerFields
         ? String(incomingFiles.petImage ?? existing.files.petImage ?? '')
         : String(existing.files.petImage ?? ''),
-      vaccineCard: updateClinicalFields
+      vaccineCard: updateClinicalFields && allowOwnerVaccine
         ? String(incomingFiles.vaccineCard ?? existing.files.vaccineCard ?? '')
         : String(existing.files.vaccineCard ?? ''),
-      exams: updateClinicalFields
-        ? (Array.isArray(incomingFiles.exams) ? incomingFiles.exams : existing.files.exams)
-        : existing.files.exams,
+      exams: mergedExams,
     };
+
+    const mergedHistory = updateClinicalFields
+      ? (ownerIsVet && Array.isArray(incoming.medicalHistory)
+          ? incoming.medicalHistory
+          : mergeHistoryPreservingVet(existing.medicalHistory, incoming.medicalHistory))
+      : existing.medicalHistory;
+
+    const nextPrescriptions =
+      updateClinicalFields && ownerIsVet && Array.isArray(incoming.prescriptions)
+        ? sanitizePrescriptions(incoming.prescriptions)
+        : existing.prescriptions;
 
     const nextShareCode =
       updateOwnerFields &&
@@ -395,7 +517,8 @@ class DbStore {
           emergency_contact_json = ?, owner_updated_at = ?,
           weight = ?, last_vaccine_date = ?, next_vaccine_date = ?, vaccine_type = ?,
           last_deworming_date = ?, next_deworming_date = ?, deworming_product = ?,
-          medical_history_json = ?, weight_history_json = ?, clinical_updated_at = ?,
+          medical_history_json = ?, weight_history_json = ?, prescriptions_json = ?,
+          clinical_locks_json = ?, clinical_updated_at = ?,
           files_json = ?, updated_at = ?
          WHERE id = ? AND owner_id = ?`
       )
@@ -414,34 +537,32 @@ class DbStore {
         ),
         updateOwnerFields ? String(inOwnerTs) : existing.ownerUpdatedAt,
         updateClinicalFields ? String(incoming.weight ?? existing.weight) : existing.weight,
-        updateClinicalFields
+        updateClinicalFields && allowOwnerVaccine
           ? String(incoming.lastVaccineDate ?? existing.lastVaccineDate)
           : existing.lastVaccineDate,
-        updateClinicalFields
+        updateClinicalFields && allowOwnerVaccine
           ? String(incoming.nextVaccineDate ?? existing.nextVaccineDate)
           : existing.nextVaccineDate,
-        updateClinicalFields
+        updateClinicalFields && allowOwnerVaccine
           ? String(incoming.vaccineType ?? existing.vaccineType)
           : existing.vaccineType,
-        updateClinicalFields
+        updateClinicalFields && allowOwnerDeworming
           ? String(incoming.lastDewormingDate ?? existing.lastDewormingDate)
           : existing.lastDewormingDate,
-        updateClinicalFields
+        updateClinicalFields && allowOwnerDeworming
           ? String(incoming.nextDewormingDate ?? existing.nextDewormingDate)
           : existing.nextDewormingDate,
-        updateClinicalFields
+        updateClinicalFields && allowOwnerDeworming
           ? String(incoming.dewormingProduct ?? existing.dewormingProduct)
           : existing.dewormingProduct,
-        JSON.stringify(
-          updateClinicalFields && Array.isArray(incoming.medicalHistory)
-            ? incoming.medicalHistory
-            : existing.medicalHistory
-        ),
+        JSON.stringify(mergedHistory),
         JSON.stringify(
           updateClinicalFields && Array.isArray(incoming.weightHistory)
             ? incoming.weightHistory
             : existing.weightHistory
         ),
+        JSON.stringify(nextPrescriptions),
+        JSON.stringify(locks),
         updateClinicalFields ? String(inClinicalTs) : existing.clinicalUpdatedAt,
         JSON.stringify(mergedFiles),
         nowIso,
@@ -449,14 +570,14 @@ class DbStore {
         String(ownerId)
       );
 
-    return this.findPetById(petId);
+    return this.findPetById(petId, ownerId);
   }
 
   updatePetClinicalForVet(vetId, petId, incoming) {
     if (!this.isVetLinked(vetId, petId)) {
       return { forbidden: true, pet: null };
     }
-    const existing = this.findPetById(petId);
+    const existing = this.findPetById(petId, vetId);
     if (!existing) {
       return { forbidden: false, pet: null };
     }
@@ -467,14 +588,50 @@ class DbStore {
       return { forbidden: false, pet: existing };
     }
 
+    const vetUser = this.findUserById(vetId);
+    const vetName = vetUser?.name || '';
+    const locks = normalizeClinicalLocks(existing.clinicalLocks);
+
+    const nextLastVac = String(incoming.lastVaccineDate ?? existing.lastVaccineDate);
+    const nextNextVac = String(incoming.nextVaccineDate ?? existing.nextVaccineDate);
+    const nextVacType = String(incoming.vaccineType ?? existing.vaccineType);
     const incomingFiles = incoming.files && typeof incoming.files === 'object' ? incoming.files : {};
+    const nextVacCard = String(incomingFiles.vaccineCard ?? existing.files.vaccineCard ?? '');
+
+    if (
+      (nextLastVac && nextLastVac !== existing.lastVaccineDate) ||
+      (nextNextVac && nextNextVac !== existing.nextVaccineDate) ||
+      (nextVacType && nextVacType !== existing.vaccineType) ||
+      (nextVacCard && nextVacCard !== existing.files.vaccineCard)
+    ) {
+      locks.vaccineByVet = true;
+      if (vetName) locks.vaccineVetName = vetName;
+    }
+
+    const nextLastDew = String(incoming.lastDewormingDate ?? existing.lastDewormingDate);
+    const nextNextDew = String(incoming.nextDewormingDate ?? existing.nextDewormingDate);
+    const nextDewProd = String(incoming.dewormingProduct ?? existing.dewormingProduct);
+
+    if (
+      (nextLastDew && nextLastDew !== existing.lastDewormingDate) ||
+      (nextNextDew && nextNextDew !== existing.nextDewormingDate) ||
+      (nextDewProd && nextDewProd !== existing.dewormingProduct)
+    ) {
+      locks.dewormingByVet = true;
+      if (vetName) locks.dewormingVetName = vetName;
+    }
+
     const mergedFiles = {
       petImage: String(existing.files.petImage || ''),
-      vaccineCard: String(incomingFiles.vaccineCard ?? existing.files.vaccineCard ?? ''),
+      vaccineCard: nextVacCard,
       exams: Array.isArray(incomingFiles.exams)
         ? incomingFiles.exams
         : existing.files.exams,
     };
+
+    const nextPrescriptions = Array.isArray(incoming.prescriptions)
+      ? sanitizePrescriptions(incoming.prescriptions)
+      : existing.prescriptions;
 
     this.db
       .prepare(
@@ -482,17 +639,18 @@ class DbStore {
           weight = ?, last_vaccine_date = ?, next_vaccine_date = ?, vaccine_type = ?,
           last_deworming_date = ?, next_deworming_date = ?, deworming_product = ?,
           medical_history_json = ?, weight_history_json = ?, files_json = ?,
+          prescriptions_json = ?, clinical_locks_json = ?,
           clinical_updated_at = ?, updated_at = ?
          WHERE id = ?`
       )
       .run(
         String(incoming.weight ?? existing.weight),
-        String(incoming.lastVaccineDate ?? existing.lastVaccineDate),
-        String(incoming.nextVaccineDate ?? existing.nextVaccineDate),
-        String(incoming.vaccineType ?? existing.vaccineType),
-        String(incoming.lastDewormingDate ?? existing.lastDewormingDate),
-        String(incoming.nextDewormingDate ?? existing.nextDewormingDate),
-        String(incoming.dewormingProduct ?? existing.dewormingProduct),
+        nextLastVac,
+        nextNextVac,
+        nextVacType,
+        nextLastDew,
+        nextNextDew,
+        nextDewProd,
         JSON.stringify(
           Array.isArray(incoming.medicalHistory)
             ? incoming.medicalHistory
@@ -504,12 +662,14 @@ class DbStore {
             : existing.weightHistory
         ),
         JSON.stringify(mergedFiles),
+        JSON.stringify(nextPrescriptions),
+        JSON.stringify(locks),
         String(inClinicalTs),
         nowIso,
         Number(petId)
       );
 
-    return { forbidden: false, pet: this.findPetById(petId) };
+    return { forbidden: false, pet: this.findPetById(petId, vetId) };
   }
 
   deletePetForOwner(ownerId, petId) {
@@ -540,14 +700,14 @@ class DbStore {
   linkVetToPet(vetId, shareCode) {
     const pet = this.findPetByShareCode(shareCode);
     if (!pet) return null;
-    if (pet.ownerId === vetId) return pet;
+    if (pet.ownerId === vetId) return this.findPetById(pet.id, vetId);
     this.db
       .prepare(
         `INSERT OR IGNORE INTO vet_patients (vet_id, pet_id, linked_at)
          VALUES (?, ?, ?)`
       )
       .run(String(vetId), Number(pet.id), new Date().toISOString());
-    return this.findPetById(pet.id);
+    return this.findPetById(pet.id, vetId);
   }
 
   unlinkVetFromPet(vetId, petId) {
@@ -555,6 +715,100 @@ class DbStore {
       .prepare('DELETE FROM vet_patients WHERE vet_id = ? AND pet_id = ?')
       .run(String(vetId), Number(petId));
     return res.changes > 0;
+  }
+
+  setVetPin(vetId, petId, { isPinned, note = '' }) {
+    if (!this.isVetLinked(vetId, petId)) return null;
+    const cleanNote = isPinned ? String(note || '').trim().slice(0, 120) : '';
+    const nowIso = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE vet_patients SET is_pinned = ?, pinned_note = ?, pinned_updated_at = ?
+         WHERE vet_id = ? AND pet_id = ?`
+      )
+      .run(isPinned ? 1 : 0, cleanNote, nowIso, String(vetId), Number(petId));
+    this.db
+      .prepare('UPDATE pets SET updated_at = ? WHERE id = ?')
+      .run(nowIso, Number(petId));
+    return this.findPetById(petId, vetId);
+  }
+
+  _mapMessageRow(row) {
+    return {
+      id: row.id,
+      petId: Number(row.pet_id),
+      senderId: row.sender_id,
+      senderName: row.sender_name,
+      senderRole: row.sender_role === 'vet' ? 'vet' : 'owner',
+      body: row.body,
+      readBy: parseJsonSafe(row.read_by_json, []),
+      createdAt: row.created_at,
+    };
+  }
+
+  listPetMessages(petId, limit = 100) {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM (
+           SELECT * FROM pet_messages WHERE pet_id = ? ORDER BY created_at DESC LIMIT ?
+         ) sub ORDER BY created_at ASC`
+      )
+      .all(Number(petId), Number(limit));
+    return rows.map((r) => this._mapMessageRow(r));
+  }
+
+  listMessagesForUser(userId) {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT m.* FROM pet_messages m
+         JOIN pets p ON p.id = m.pet_id
+         LEFT JOIN vet_patients vp ON vp.pet_id = p.id
+         WHERE p.owner_id = ? OR vp.vet_id = ?
+         ORDER BY m.created_at ASC`
+      )
+      .all(String(userId), String(userId));
+    return rows.map((r) => this._mapMessageRow(r));
+  }
+
+  createPetMessage({ petId, senderId, senderName, senderRole, body }) {
+    const id = `msg_${crypto.randomUUID()}`;
+    const nowIso = new Date().toISOString();
+    const readBy = [String(senderId)];
+    this.db
+      .prepare(
+        `INSERT INTO pet_messages (id, pet_id, sender_id, sender_name, sender_role, body, read_by_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        Number(petId),
+        String(senderId),
+        String(senderName || ''),
+        senderRole === 'vet' ? 'vet' : 'owner',
+        String(body).trim(),
+        JSON.stringify(readBy),
+        nowIso
+      );
+    const row = this.db.prepare('SELECT * FROM pet_messages WHERE id = ?').get(id);
+    return this._mapMessageRow(row);
+  }
+
+  markPetMessagesRead(petId, userId) {
+    const rows = this.db
+      .prepare('SELECT id, read_by_json FROM pet_messages WHERE pet_id = ?')
+      .all(Number(petId));
+    const uid = String(userId);
+    let updated = 0;
+    const stmt = this.db.prepare('UPDATE pet_messages SET read_by_json = ? WHERE id = ?');
+    for (const r of rows) {
+      const list = parseJsonSafe(r.read_by_json, []);
+      if (!list.includes(uid)) {
+        list.push(uid);
+        stmt.run(JSON.stringify(list), r.id);
+        updated += 1;
+      }
+    }
+    return updated;
   }
 
   syncTombstonesAndFetchSince(userId, deletedIds = [], sinceIso = null) {
@@ -576,6 +830,7 @@ class DbStore {
       if (!sinceIso) return true;
       return isNewerIso(pet.updatedAt, sinceIso);
     });
+    const messages = this.listMessagesForUser(userId);
 
     const tombstoneRows = sinceIso
       ? this.db
@@ -591,9 +846,15 @@ class DbStore {
       pets,
       deletedIds: tombstoneRows.map((r) => Number(r.pet_id)),
       activePetIds,
+      messages,
       serverTime,
     };
   }
+}
+
+function ownerUserIsVet(store, userId) {
+  const user = store.findUserById(userId);
+  return user?.role === 'vet';
 }
 
 module.exports = {

@@ -154,3 +154,219 @@ test('DbStore isolates pets, links vets by shareCode, prevents resurrection, and
   assert.deepEqual(store.listPetsForUser('usr_owner'), []);
   db.close();
 });
+
+test('openDatabase migrates legacy v2.1 sqlite tables idempotently', () => {
+  const { DatabaseSync } = require('node:sqlite');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fp-mig-'));
+  const dbFile = path.join(tmpDir, 'legacy.sqlite');
+  try {
+    const legacy = new DatabaseSync(dbFile);
+    legacy.exec(`
+      CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        phone TEXT NOT NULL DEFAULT '',
+        role TEXT NOT NULL DEFAULT 'owner',
+        clinic_name TEXT NOT NULL DEFAULT '',
+        avatar_base64 TEXT NOT NULL DEFAULT '',
+        theme_seed_index INTEGER NOT NULL DEFAULT 0,
+        theme_mode TEXT NOT NULL DEFAULT 'light',
+        push_enabled INTEGER NOT NULL DEFAULT 1,
+        advance_days INTEGER NOT NULL DEFAULT 14,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE pets (
+        id INTEGER PRIMARY KEY,
+        owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        share_code TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL DEFAULT '',
+        type TEXT NOT NULL DEFAULT '',
+        birthday TEXT NOT NULL DEFAULT '',
+        weight TEXT NOT NULL DEFAULT '',
+        gender TEXT NOT NULL DEFAULT '',
+        breed TEXT NOT NULL DEFAULT '',
+        chip TEXT NOT NULL DEFAULT 'no',
+        last_vaccine_date TEXT NOT NULL DEFAULT '',
+        next_vaccine_date TEXT NOT NULL DEFAULT '',
+        vaccine_type TEXT NOT NULL DEFAULT '',
+        last_deworming_date TEXT NOT NULL DEFAULT '',
+        next_deworming_date TEXT NOT NULL DEFAULT '',
+        deworming_product TEXT NOT NULL DEFAULT '',
+        medical_history_json TEXT NOT NULL DEFAULT '[]',
+        weight_history_json TEXT NOT NULL DEFAULT '[]',
+        files_json TEXT NOT NULL DEFAULT '{}',
+        emergency_contact_json TEXT NOT NULL DEFAULT '{}',
+        owner_updated_at TEXT NOT NULL,
+        clinical_updated_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE vet_patients (
+        vet_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        pet_id INTEGER NOT NULL REFERENCES pets(id) ON DELETE CASCADE,
+        linked_at TEXT NOT NULL,
+        PRIMARY KEY (vet_id, pet_id)
+      );
+      CREATE TABLE deleted_pets (
+        pet_id INTEGER NOT NULL,
+        owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        deleted_at TEXT NOT NULL,
+        PRIMARY KEY (pet_id, owner_id)
+      );
+    `);
+    legacy
+      .prepare(
+        `INSERT INTO users (id, name, email, password_hash, created_at)
+         VALUES ('u1', 'Ana', 'ana@test.com', 'h', '2026-11-30T00:00:00Z')`
+      )
+      .run();
+    legacy
+      .prepare(
+        `INSERT INTO pets (id, owner_id, share_code, name, owner_updated_at, clinical_updated_at, updated_at)
+         VALUES (777, 'u1', 'FP-LEG12345', 'Toby', '2026-11-30T00:00:00Z', '2026-11-30T00:00:00Z', '2026-11-30T00:00:00Z')`
+      )
+      .run();
+    legacy.close();
+
+    const migrated = openDatabase(dbFile);
+    const petCols = migrated.prepare('PRAGMA table_info(pets)').all().map((c) => c.name);
+    const vpCols = migrated.prepare('PRAGMA table_info(vet_patients)').all().map((c) => c.name);
+    const msgTable = migrated
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='pet_messages'")
+      .get();
+
+    assert.ok(petCols.includes('prescriptions_json'));
+    assert.ok(petCols.includes('clinical_locks_json'));
+    assert.ok(vpCols.includes('is_pinned'));
+    assert.ok(vpCols.includes('pinned_note'));
+    assert.ok(vpCols.includes('pinned_updated_at'));
+    assert.equal(msgTable.name, 'pet_messages');
+
+    const store = new DbStore(migrated);
+    const pet = store.findPetById(777);
+    assert.equal(pet.name, 'Toby');
+    assert.deepEqual(pet.prescriptions, []);
+    migrated.close();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('DbStore protects vet-authored records from owner edits, manages per-vet pin, and stores pet_messages', () => {
+  const db = openDatabase(':memory:');
+  const store = new DbStore(db);
+
+  store.createUser({
+    id: 'usr_owner',
+    name: 'Carlos',
+    email: 'carlos@fichapet.com',
+    passwordHash: hashPassword('Password123'),
+    role: 'owner',
+  });
+  store.createUser({
+    id: 'usr_vet',
+    name: 'Dra. Sofía',
+    email: 'sofia@fichapet.com',
+    passwordHash: hashPassword('Password123'),
+    role: 'vet',
+    clinicName: 'Vet Centro',
+  });
+
+  store.upsertPetForOwner('usr_owner', {
+    id: 20001,
+    shareCode: 'FP-VETLOCK1',
+    name: 'Kira',
+    type: 'dog',
+    dewormingProduct: 'OwnerInicial',
+    medicalHistory: [
+      { id: 'mh_owner', date: '2026-12-01T10:00:00Z', text: 'Nota dueño', authorRole: 'owner' },
+    ],
+    files: {
+      petImage: '',
+      vaccineCard: '',
+      exams: [{ id: 'ex_owner', name: 'Recibo', type: 'image/jpeg', data: '', authorRole: 'owner' }],
+    },
+    ownerUpdatedAt: '2026-12-01T10:00:00Z',
+    clinicalUpdatedAt: '2026-12-01T10:00:00Z',
+  });
+  store.linkVetToPet('usr_vet', 'FP-VETLOCK1');
+
+  // Vet adds vaccine, vet history, vet exam, and prescription (deworming left untouched)
+  const vetRes = store.updatePetClinicalForVet('usr_vet', 20001, {
+    vaccineType: 'Séxtuple Vet',
+    nextVaccineDate: '2027-12-01',
+    medicalHistory: [
+      { id: 'mh_owner', date: '2026-12-01T10:00:00Z', text: 'Nota dueño', authorRole: 'owner' },
+      { id: 'mh_vet', date: '2026-12-02T09:00:00Z', text: 'Control post-op', authorRole: 'vet', authorId: 'usr_vet', authorName: 'Dra. Sofía' },
+    ],
+    files: {
+      vaccineCard: '',
+      exams: [
+        { id: 'ex_owner', name: 'Recibo', type: 'image/jpeg', data: '', authorRole: 'owner' },
+        { id: 'ex_vet', name: 'Rx Torax', type: 'image/jpeg', data: '', authorRole: 'vet', authorId: 'usr_vet', authorName: 'Dra. Sofía' },
+      ],
+    },
+    prescriptions: [
+      {
+        id: 'rx_1',
+        vetId: 'usr_vet',
+        vetName: 'Dra. Sofía',
+        clinicName: 'Vet Centro',
+        diagnosis: 'Otitis',
+        generalNotes: 'Limpiar oído',
+        createdAt: '2026-12-02T09:00:00Z',
+        updatedAt: '2026-12-02T09:00:00Z',
+        items: [
+          { id: 'rxi_1', medicine: 'Amoxicilina', dose: '250mg', intervalHours: 8, durationDays: 7, startAt: '2026-12-02T09:00:00Z', notes: '', isActive: true },
+        ],
+      },
+    ],
+    clinicalUpdatedAt: '2026-12-02T09:00:00Z',
+  });
+  assert.equal(vetRes.pet.clinicalLocks.vaccineByVet, true);
+  assert.equal(vetRes.pet.clinicalLocks.dewormingByVet, false);
+
+  // Owner updates pet name + unlocked deworming, while trying to erase vet vaccine, vet history, vet exam, and prescriptions
+  const ownerAfter = store.upsertPetForOwner('usr_owner', {
+    id: 20001,
+    name: 'Kira Editada',
+    vaccineType: 'VacunaHackeada',
+    dewormingProduct: 'DrontalOwner',
+    medicalHistory: [{ id: 'mh_owner', date: '2026-12-01T10:00:00Z', text: 'Nota dueño editada', authorRole: 'owner' }],
+    files: {
+      exams: [{ id: 'ex_owner', name: 'Recibo', type: 'image/jpeg', data: '', authorRole: 'owner' }],
+    },
+    prescriptions: [],
+    ownerUpdatedAt: '2026-12-02T10:00:00Z',
+    clinicalUpdatedAt: '2026-12-02T10:00:00Z',
+  });
+  assert.equal(ownerAfter.name, 'Kira Editada');
+  assert.equal(ownerAfter.dewormingProduct, 'DrontalOwner');
+  assert.equal(ownerAfter.vaccineType, 'Séxtuple Vet');
+  assert.equal(ownerAfter.prescriptions.length, 1);
+  assert.ok(ownerAfter.medicalHistory.some((e) => e.id === 'mh_vet'));
+  assert.ok(ownerAfter.files.exams.some((e) => e.id === 'ex_vet'));
+
+  // Pinning & messages
+  const pinned = store.setVetPin('usr_vet', 20001, { isPinned: true, note: 'Post-operatorio' });
+  assert.equal(pinned.isPinned, true);
+  assert.equal(pinned.pinnedNote, 'Post-operatorio');
+  const ownerPets = store.listPetsForUser('usr_owner');
+  assert.equal(ownerPets[0].pinnedByVetCount, 1);
+  assert.deepEqual(ownerPets[0].pinnedNotes, ['Post-operatorio']);
+
+  const msg = store.createPetMessage({
+    petId: 20001,
+    senderId: 'usr_owner',
+    senderName: 'Carlos',
+    senderRole: 'owner',
+    body: 'Kira tomó su medicina',
+  });
+  assert.equal(msg.body, 'Kira tomó su medicina');
+  assert.deepEqual(msg.readBy, ['usr_owner']);
+  store.markPetMessagesRead(20001, 'usr_vet');
+  const msgs = store.listPetMessages(20001);
+  assert.deepEqual(msgs[0].readBy, ['usr_owner', 'usr_vet']);
+  db.close();
+});

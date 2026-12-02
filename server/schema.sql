@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS pets (
     weight_history_json TEXT NOT NULL DEFAULT '[]',
     files_json TEXT NOT NULL DEFAULT '{}',
     emergency_contact_json TEXT NOT NULL DEFAULT '{}',
+    prescriptions_json TEXT NOT NULL DEFAULT '[]',
+    clinical_locks_json TEXT NOT NULL DEFAULT '{}',
     owner_updated_at TEXT NOT NULL,
     clinical_updated_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -52,8 +54,24 @@ CREATE TABLE IF NOT EXISTS vet_patients (
     vet_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     pet_id INTEGER NOT NULL REFERENCES pets(id) ON DELETE CASCADE,
     linked_at TEXT NOT NULL,
+    is_pinned INTEGER NOT NULL DEFAULT 0,
+    pinned_note TEXT NOT NULL DEFAULT '',
+    pinned_updated_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (vet_id, pet_id)
 );
+
+CREATE TABLE IF NOT EXISTS pet_messages (
+    id TEXT PRIMARY KEY,
+    pet_id INTEGER NOT NULL REFERENCES pets(id) ON DELETE CASCADE,
+    sender_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    sender_name TEXT NOT NULL DEFAULT '',
+    sender_role TEXT NOT NULL DEFAULT 'owner',
+    body TEXT NOT NULL,
+    read_by_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pet_messages_pet_time ON pet_messages(pet_id, created_at);
 
 CREATE TABLE IF NOT EXISTS deleted_pets (
     pet_id INTEGER NOT NULL,

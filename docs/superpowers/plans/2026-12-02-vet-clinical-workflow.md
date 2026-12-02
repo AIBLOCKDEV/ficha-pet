@@ -14,7 +14,7 @@
 
 - Sin Firebase / FCM / APNs; todo funciona offline-first y vía API propia en Node.js + `node:sqlite` WAL.
 - Migración idempotente en `server/db.js` (`openDatabase`): inspeccionar `PRAGMA table_info` antes de `ALTER TABLE` para no romper `ficha_pet.sqlite` existente.
-- RBAC estricto: `prescriptions` pertenece al dominio clínico (`clinicalUpdatedAt`); ediciones de dueño en `EditPetScreen` y `upsertPetForOwner` preservan récipes existentes; solo veterinarios vinculados (y con rol `vet`) pueden modificar `vet_patients.is_pinned`; mensajes restringidos a `owner_id` o `vet_patients` activo (`403` si está revocado).
+- RBAC estricto: `prescriptions` y `clinicalLocks` (`pets.clinical_locks_json`) pertenecen al dominio clínico (`clinicalUpdatedAt`); ediciones de dueño (`role !== 'vet'`) en `EditPetScreen`, `PetProvider.updatePet` y `DbStore.upsertPetForOwner` preservan `prescriptions`, entradas de historial y exámenes con `authorRole == 'vet'` (o `[Vet:`), y los campos de vacunación/desparasitación cuando `clinicalLocks.vaccineByVet` / `clinicalLocks.dewormingByVet` están activos; solo veterinarios vinculados (y con rol `vet`) pueden modificar `vet_patients.is_pinned`; mensajes restringidos a `owner_id` o `vet_patients` activo (`403` si está revocado).
 - Tope estricto `<= 60` notificaciones programadas en OS en `NotificationService`; alarmas de pautas cada X horas solo en el dispositivo del dueño (`!isVet`), nunca en el teléfono del veterinario.
 - Timers de polling en `PetProvider` desactivados bajo `FLUTTER_TEST` y cancelados en `setActiveUser(null)` y `dispose()`.
 

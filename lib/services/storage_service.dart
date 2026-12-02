@@ -90,6 +90,11 @@ class StorageService {
     return File('${dir.path}/sync_${_safeUserId(userId)}.json');
   }
 
+  Future<File> _messagesFile(String userId) async {
+    final dir = await _resolveAppDir();
+    return File('${dir.path}/messages_${_safeUserId(userId)}.json');
+  }
+
   Future<void> _migrateLegacyIfNeeded(String userId) async {
     if (userId.isEmpty) return;
     final prefs = await SharedPreferences.getInstance();
@@ -219,6 +224,33 @@ class StorageService {
     }
   }
 
+  Future<List<PetMessage>> loadMessages(String userId) async {
+    try {
+      final file = await _messagesFile(userId);
+      if (!file.existsSync()) return [];
+      final raw =
+          _isFlutterTest ? file.readAsStringSync() : await file.readAsString();
+      if (raw.trim().isEmpty) return [];
+      final decoded = json.decode(raw) as List<dynamic>;
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(PetMessage.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveMessages(String userId, List<PetMessage> messages) async {
+    final file = await _messagesFile(userId);
+    final payload = json.encode(messages.map((m) => m.toJson()).toList());
+    if (_isFlutterTest) {
+      file.writeAsStringSync(payload, flush: true);
+    } else {
+      await file.writeAsString(payload, flush: true);
+    }
+  }
+
   Future<void> deleteUserData(String userId) async {
     final pFile = await _petsFile(userId);
     if (pFile.existsSync()) {
@@ -234,6 +266,14 @@ class StorageService {
         sFile.deleteSync();
       } else {
         await sFile.delete();
+      }
+    }
+    final mFile = await _messagesFile(userId);
+    if (mFile.existsSync()) {
+      if (_isFlutterTest) {
+        mFile.deleteSync();
+      } else {
+        await mFile.delete();
       }
     }
     await _mediaStorage.deleteUserMedia(userId);

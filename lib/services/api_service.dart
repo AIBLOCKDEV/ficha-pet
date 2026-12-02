@@ -54,12 +54,14 @@ class DeltaSyncPayload {
   final List<Pet> pets;
   final List<int> deletedIds;
   final List<int>? activePetIds;
+  final List<PetMessage> messages;
   final String serverTime;
 
   const DeltaSyncPayload({
     required this.pets,
     required this.deletedIds,
     this.activePetIds,
+    this.messages = const [],
     required this.serverTime,
   });
 }
@@ -332,10 +334,15 @@ class ApiService {
         final activeIds = activeRaw is List<dynamic>
             ? activeRaw.map((e) => (e as num).toInt()).toList()
             : null;
+        final messagesList = (map['messages'] as List<dynamic>? ?? [])
+            .whereType<Map<String, dynamic>>()
+            .map(PetMessage.fromJson)
+            .toList();
         return DeltaSyncPayload(
           pets: petsList,
           deletedIds: deleted,
           activePetIds: activeIds,
+          messages: messagesList,
           serverTime: map['serverTime']?.toString() ?? '',
         );
       },
@@ -396,6 +403,65 @@ class ApiService {
       () async => _client.delete(
         Uri.parse('$base/pets/$petId/vets/${Uri.encodeComponent(vetId)}'),
         headers: await _headers(),
+      ),
+      (_) => true,
+    );
+  }
+
+  Future<ApiResult<Pet>> setPetPinRemote({
+    required int petId,
+    required bool isPinned,
+    String note = '',
+  }) async {
+    final base = await getBaseUrl();
+    return _execute<Pet>(
+      () async => _client.patch(
+        Uri.parse('$base/pets/$petId/pin'),
+        headers: await _headers(),
+        body: json.encode({'isPinned': isPinned, 'note': note}),
+      ),
+      (body) => Pet.fromJson((body as Map<String, dynamic>)['pet'] as Map<String, dynamic>),
+    );
+  }
+
+  Future<ApiResult<List<PetMessage>>> fetchPetMessagesRemote(int petId) async {
+    final base = await getBaseUrl();
+    return _execute<List<PetMessage>>(
+      () async => _client.get(
+        Uri.parse('$base/pets/$petId/messages'),
+        headers: await _headers(),
+      ),
+      (body) {
+        final list = (body as Map<String, dynamic>)['messages'] as List<dynamic>? ?? [];
+        return list.whereType<Map<String, dynamic>>().map(PetMessage.fromJson).toList();
+      },
+    );
+  }
+
+  Future<ApiResult<PetMessage>> sendPetMessageRemote({
+    required int petId,
+    required String body,
+  }) async {
+    final base = await getBaseUrl();
+    return _execute<PetMessage>(
+      () async => _client.post(
+        Uri.parse('$base/pets/$petId/messages'),
+        headers: await _headers(),
+        body: json.encode({'body': body}),
+      ),
+      (resBody) => PetMessage.fromJson(
+        (resBody as Map<String, dynamic>)['message'] as Map<String, dynamic>,
+      ),
+    );
+  }
+
+  Future<ApiResult<bool>> markPetMessagesReadRemote(int petId) async {
+    final base = await getBaseUrl();
+    return _execute<bool>(
+      () async => _client.post(
+        Uri.parse('$base/pets/$petId/messages/read'),
+        headers: await _headers(),
+        body: '{}',
       ),
       (_) => true,
     );

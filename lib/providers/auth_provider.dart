@@ -42,6 +42,7 @@ class AuthProvider with ChangeNotifier {
         _sessionStorage = sessionStorage;
 
   AppUser? get currentUser => _currentUser;
+  ApiService get apiService => _apiService;
   bool get isAuthenticated => _currentUser != null;
   bool get isInitialized => _isInitialized;
   bool get isBusy => _isBusy;

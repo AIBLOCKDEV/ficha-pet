@@ -8,11 +8,13 @@ import 'package:ficha_pet/providers/auth_provider.dart';
 import 'package:ficha_pet/providers/pet_provider.dart';
 import 'package:ficha_pet/screens/auth_screen.dart';
 import 'package:ficha_pet/screens/dashboard_screen.dart';
+import 'package:ficha_pet/services/telemetry_service.dart';
 import 'package:ficha_pet/utils/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializeDateFormatting('es');
+  TelemetryService.installGlobalErrorHandlers();
   runApp(const MyApp());
 }
 

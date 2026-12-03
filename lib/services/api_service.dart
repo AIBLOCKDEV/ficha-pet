@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ficha_pet/models/pet.dart';
+import 'package:ficha_pet/models/support_ticket.dart';
 import 'package:ficha_pet/models/user.dart';
 import 'package:ficha_pet/services/secure_session_storage.dart';
 import 'package:ficha_pet/utils/app_config.dart';
@@ -462,6 +463,78 @@ class ApiService {
         Uri.parse('$base/pets/$petId/messages/read'),
         headers: await _headers(),
         body: '{}',
+      ),
+      (_) => true,
+    );
+  }
+
+  Future<ApiResult<SupportTicket>> submitSupportTicketRemote({
+    required String category,
+    required String title,
+    required String description,
+    String appVersion = '2.3.0',
+    String platform = '',
+  }) async {
+    final base = await getBaseUrl();
+    return _execute<SupportTicket>(
+      () async => _client.post(
+        Uri.parse('$base/feedback'),
+        headers: await _headers(),
+        body: json.encode({
+          'category': category,
+          'title': title,
+          'description': description,
+          'appVersion': appVersion,
+          'platform': platform,
+        }),
+      ),
+      (body) => SupportTicket.fromJson(
+        (body as Map<String, dynamic>)['ticket'] as Map<String, dynamic>,
+      ),
+    );
+  }
+
+  Future<ApiResult<List<SupportTicket>>> fetchMySupportTicketsRemote() async {
+    final base = await getBaseUrl();
+    return _execute<List<SupportTicket>>(
+      () async => _client.get(
+        Uri.parse('$base/feedback/mine'),
+        headers: await _headers(),
+      ),
+      (body) {
+        final list =
+            (body as Map<String, dynamic>)['tickets'] as List<dynamic>? ?? [];
+        return list
+            .whereType<Map<String, dynamic>>()
+            .map(SupportTicket.fromJson)
+            .toList();
+      },
+    );
+  }
+
+  Future<ApiResult<bool>> sendTelemetryEventRemote({
+    String level = 'error',
+    required String errorType,
+    required String message,
+    String stackExcerpt = '',
+    String route = '',
+    String appVersion = '2.3.0',
+    String platform = '',
+  }) async {
+    final base = await getBaseUrl();
+    return _execute<bool>(
+      () async => _client.post(
+        Uri.parse('$base/telemetry'),
+        headers: await _headers(),
+        body: json.encode({
+          'level': level,
+          'errorType': errorType,
+          'message': message,
+          'stackExcerpt': stackExcerpt,
+          'route': route,
+          'appVersion': appVersion,
+          'platform': platform,
+        }),
       ),
       (_) => true,
     );

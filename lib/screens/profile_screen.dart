@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:ficha_pet/providers/auth_provider.dart';
 import 'package:ficha_pet/providers/pet_provider.dart';
+import 'package:ficha_pet/screens/feedback_support_screen.dart';
 import 'package:ficha_pet/screens/legal_privacy_screen.dart';
 import 'package:ficha_pet/utils/app_config.dart';
 import 'package:ficha_pet/utils/app_theme.dart';
@@ -203,6 +204,62 @@ class ProfileScreen extends StatelessWidget {
             ),
           ],
         ),
+        if (user.isVet) ...[
+          const SizedBox(height: 16),
+          Card(
+            color: scheme.tertiaryContainer.withValues(alpha: 0.55),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.auto_awesome_rounded,
+                        color: scheme.onTertiaryContainer,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          '¿Falta alguna función clínica?',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: scheme.onTertiaryContainer,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Escríbenos qué herramienta o mejora te ayudaría en consulta veterinaria o reporta cualquier detalle.',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: scheme.onTertiaryContainer,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.tonalIcon(
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const FeedbackSupportScreen(
+                            initialCategory: 'feature_request',
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.rate_review_rounded, size: 18),
+                    label: const Text('Sugerir mejora o reportar problema'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 20),
         Text(
           'Diseño Material You',
@@ -314,6 +371,26 @@ class ProfileScreen extends StatelessWidget {
                       ),
                     );
                   }
+                },
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.support_agent_rounded),
+                title: const Text('Soporte y Sugerencias'),
+                subtitle: Text(user.isVet
+                    ? 'Proponer funciones clínicas, reportar fallos y ver respuestas'
+                    : 'Reportar un inconveniente o enviar sugerencias'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => FeedbackSupportScreen(
+                        initialCategory:
+                            user.isVet ? 'feature_request' : 'bug',
+                      ),
+                    ),
+                  );
                 },
               ),
               const Divider(height: 1),

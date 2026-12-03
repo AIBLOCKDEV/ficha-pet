@@ -12,6 +12,7 @@ import 'package:ficha_pet/models/pet.dart';
 import 'package:ficha_pet/utils/app_config.dart';
 import 'package:ficha_pet/utils/app_theme.dart';
 import 'package:ficha_pet/widgets/pet_card.dart';
+import 'package:ficha_pet/widgets/pin_observation_dialog.dart';
 
 class DashboardScreen extends StatefulWidget {
   final bool? showDevControls;
@@ -395,9 +396,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (_clinicalFilter == 'pinned' && !provider.isPetPinnedForUser(p)) {
         return false;
       }
-      if (_clinicalFilter == 'alerts' &&
-          provider.remindersForPet(p.id).isEmpty) {
-        return false;
+      if (_clinicalFilter == 'alerts') {
+        final hasReminder = provider.remindersForPet(p.id).isNotEmpty;
+        final hasUnread = provider.unreadMessagesCountForPet(p.id) > 0;
+        final hasActiveRx =
+            p.prescriptions.any((rx) => rx.items.any((it) => it.isActive));
+        if (!hasReminder && !hasUnread && !hasActiveRx) {
+          return false;
+        }
       }
       if (_clinicalFilter == 'messages' &&
           provider.unreadMessagesCountForPet(p.id) == 0 &&
@@ -408,7 +414,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final inBasic = p.name.toLowerCase().contains(query) ||
           p.breed.toLowerCase().contains(query) ||
           p.shareCode.toLowerCase().contains(query) ||
-          p.emergencyContact.name.toLowerCase().contains(query);
+          p.emergencyContact.name.toLowerCase().contains(query) ||
+          p.emergencyContact.phone.toLowerCase().contains(query);
       if (inBasic) return true;
       return p.prescriptions.any(
         (rx) =>
@@ -534,7 +541,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               onTap: () => _openPet(pet.id),
                               onEdit: () => _editPet(pet.id),
                               onTogglePin: provider.isActiveUserVet &&
-                                      pet.id != null
+                                      pet.id != null &&
+                                      pet.ownerId != provider.activeUserId
                                   ? () => _quickTogglePin(context, provider, pet)
                                   : null,
                             ),
@@ -628,40 +636,27 @@ class _DashboardScreenState extends State<DashboardScreen> {
     Pet pet,
   ) async {
     if (pet.id == null) return;
-    if (pet.isPinned) {
-      await provider.toggleVetPin(pet.id!, isPinned: false);
-      return;
-    }
-    final controller = TextEditingController(text: pet.pinnedNote);
-    final note = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text('Anclar a ${pet.name} en observación'),
-        content: TextField(
-          controller: controller,
-          decoration: const InputDecoration(
-            labelText: 'Nota clínica de observación (opcional)',
-            hintText: 'Ej: Post-operatorio 48h',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, controller.text),
-            child: const Text('Anclar'),
-          ),
-        ],
-      ),
-    );
-    controller.dispose();
-    if (note != null) {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      if (pet.isPinned) {
+        await provider.toggleVetPin(pet.id!, isPinned: false);
+        return;
+      }
+      final result = await showPinObservationDialog(
+        context,
+        petName: pet.name,
+        isCurrentlyPinned: false,
+        initialNote: pet.pinnedNote,
+      );
+      if (result == null) return;
       await provider.toggleVetPin(
         pet.id!,
-        isPinned: true,
-        pinnedNote: note,
+        isPinned: result.isPinned,
+        pinnedNote: result.note,
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(behavior: SnackBarBehavior.floating, content: Text('$e')),
       );
     }
   }

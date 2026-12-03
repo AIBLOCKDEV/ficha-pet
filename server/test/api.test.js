@@ -434,6 +434,15 @@ test('Review Focus #3: PATCH /api/pets/:id/pin and /messages enforce RBAC, valid
       (await reqJson(srv.baseUrl, 'GET', '/api/pets/66001/messages', { token: vetToken })).status,
       403
     );
+
+    // Owner cannot receive 500 on null JSON body for messages
+    assert.equal(
+      (await reqJson(srv.baseUrl, 'POST', '/api/pets/66001/messages', {
+        token: ownerToken,
+        body: null,
+      })).status,
+      400
+    );
     assert.equal(
       (await reqJson(srv.baseUrl, 'POST', '/api/pets/66001/messages', {
         token: vetToken,

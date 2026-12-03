@@ -34,6 +34,9 @@ class PetProvider with ChangeNotifier {
   List<PushNotificationItem> _latestTriggered = [];
   List<PetMessage> _messages = [];
   Timer? _messagePollTimer;
+  Future<void>? _syncInFlight;
+  int _dataVersion = 0;
+  bool _disposed = false;
 
   PetProvider({
     StorageService? storageService,
@@ -177,15 +180,22 @@ class PetProvider with ChangeNotifier {
   }
 
   void _startMessagePollingIfNeeded() {
-    if (_isFlutterTest || _activeUserId.isEmpty) return;
+    if (_isFlutterTest || _activeUserId.isEmpty || _disposed) return;
     _messagePollTimer ??= Timer.periodic(
       const Duration(seconds: 20),
-      (_) {
-        if (_activeUserId.isNotEmpty) {
-          syncNow();
-        }
-      },
+      (_) => _pollTick(),
     );
+  }
+
+  /// Tick de sondeo: sincroniza y solo reprograma notificaciones del SO
+  /// cuando cambiaron mascotas o avisos (evita cancelAll + 60 alarmas cada 20s).
+  Future<void> _pollTick() async {
+    if (_disposed || _activeUserId.isEmpty) return;
+    final before = _dataVersion;
+    await _runDeltaSyncInternal();
+    if (_disposed || _dataVersion == before) return;
+    await _refreshNotifications();
+    if (!_disposed) notifyListeners();
   }
 
   Future<void> setActiveUser(AppUser? user) async {
@@ -278,13 +288,31 @@ class PetProvider with ChangeNotifier {
   }
 
   Future<void> syncNow() async {
-    if (_activeUserId.isEmpty) return;
+    if (_activeUserId.isEmpty || _disposed) return;
     await _runDeltaSyncInternal();
+    if (_disposed) return;
     await _refreshNotifications();
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
-  Future<void> _runDeltaSyncInternal() async {
+  /// Evita sincronizaciones concurrentes (poll de 20s + pull-to-refresh +
+  /// loadPets) que competirían sobre dirtyPetIds.
+  Future<void> _runDeltaSyncInternal() {
+    final inFlight = _syncInFlight;
+    if (inFlight != null) return inFlight;
+    final future = _runDeltaSyncCore().whenComplete(() => _syncInFlight = null);
+    _syncInFlight = future;
+    return future;
+  }
+
+  bool _pruneOrphanMessages() {
+    final petIds = {for (final p in _pets) if (p.id != null) p.id!};
+    final before = _messages.length;
+    _messages = _messages.where((m) => petIds.contains(m.petId)).toList();
+    return _messages.length != before;
+  }
+
+  Future<void> _runDeltaSyncCore() async {
     final uid = _storageUserKey();
     var syncChanged = false;
     var petsChanged = false;
@@ -382,6 +410,7 @@ class PetProvider with ChangeNotifier {
         };
         final newlyArrived = <PetMessage>[];
         for (final msg in payload.messages) {
+          if (getPetById(msg.petId) == null) continue;
           final isNew = !byId.containsKey(msg.id);
           byId[msg.id] = msg;
           if (isNew &&
@@ -393,6 +422,7 @@ class PetProvider with ChangeNotifier {
         _messages = byId.values.toList()
           ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
         await _storageService.saveMessages(uid, _messages);
+        if (newlyArrived.isNotEmpty) _dataVersion++;
         for (final msg in newlyArrived) {
           final petName = getPetById(msg.petId)?.name ?? 'Mascota';
           await _notificationService.dispatchIncomingMessageAlert(
@@ -418,6 +448,11 @@ class PetProvider with ChangeNotifier {
     if (petsChanged) {
       await _storageService.savePets(uid, _pets);
       _pets = await _storageService.loadPets(uid);
+      _dataVersion++;
+    }
+    if (_pruneOrphanMessages()) {
+      await _storageService.saveMessages(uid, _messages);
+      _dataVersion++;
     }
     if (syncChanged) {
       await _storageService.saveSyncState(uid, _syncState);
@@ -568,8 +603,10 @@ class PetProvider with ChangeNotifier {
     final uid = _storageUserKey();
     _pets.removeWhere((p) => p.id == petId);
     _syncState.dirtyPetIds.remove(petId);
+    _messages.removeWhere((m) => m.petId == petId);
     await _storageService.savePets(uid, _pets);
     await _storageService.saveSyncState(uid, _syncState);
+    await _storageService.saveMessages(uid, _messages);
 
     if (_activeUserId.isNotEmpty) {
       final res = await _apiService.deletePetRemote(petId);
@@ -731,14 +768,20 @@ class PetProvider with ChangeNotifier {
       );
     } else {
       final locks = existing.clinicalLocks;
-      final mergedHistory = _mergeHistoryRespectingVetAuthorship(
-        existing: existing.medicalHistory,
-        incoming: pet.medicalHistory,
-      );
-      final mergedExams = _mergeExamsRespectingVetAuthorship(
-        existing: existing.files.exams,
-        incoming: pet.files.exams,
-      );
+      // Un veterinario editando SU propia mascota conserva su autoría clínica
+      final ownerIsVet = _isActiveUserVet;
+      final mergedHistory = ownerIsVet
+          ? List<MedicalHistoryEntry>.from(pet.medicalHistory)
+          : _mergeHistoryRespectingVetAuthorship(
+              existing: existing.medicalHistory,
+              incoming: pet.medicalHistory,
+            );
+      final mergedExams = ownerIsVet
+          ? List<ExamFile>.from(pet.files.exams)
+          : _mergeExamsRespectingVetAuthorship(
+              existing: existing.files.exams,
+              incoming: pet.files.exams,
+            );
       effective = pet.copyWith(
         ownerId: existing.ownerId.isNotEmpty ? existing.ownerId : _activeUserId,
         linkedVetIds: List<String>.from(
@@ -802,6 +845,11 @@ class PetProvider with ChangeNotifier {
       throw StateError('Mascota no encontrada');
     }
     final existing = _pets[index];
+    if (existing.ownerId == _activeUserId) {
+      throw StateError(
+        'El anclaje "En observación" solo aplica a pacientes vinculados, no a tus propias mascotas.',
+      );
+    }
     final cleanedNote = isPinned ? pinnedNote.trim() : '';
     final optimistic = existing.copyWith(
       isPinned: isPinned,
@@ -838,6 +886,22 @@ class PetProvider with ChangeNotifier {
         _pets.removeWhere((p) => p.id == petId);
         await _storageService.savePets(uid, _pets);
         notifyListeners();
+      } else if (res.isNetworkError || !res.isOk) {
+        // Revierte el cambio optimista: el anclaje requiere servidor
+        final idx = _pets.indexWhere((p) => p.id == petId);
+        if (idx != -1) {
+          _pets[idx] = _pets[idx].copyWith(
+            isPinned: existing.isPinned,
+            pinnedNote: existing.pinnedNote,
+          );
+          await _storageService.savePets(uid, _pets);
+          notifyListeners();
+        }
+        throw StateError(
+          res.isNetworkError
+              ? 'Se requiere conexión con el servidor para anclar pacientes.'
+              : (res.message ?? 'No se pudo actualizar el anclaje.'),
+        );
       }
     }
   }
@@ -1055,10 +1119,12 @@ class PetProvider with ChangeNotifier {
     _pets.removeWhere((p) => p.id == id);
     _syncState.dirtyPetIds.remove(id);
     _syncState.deletedPetIds.add(id);
+    _messages.removeWhere((m) => m.petId == id);
 
     final uid = _storageUserKey();
     await _storageService.savePets(uid, _pets);
     await _storageService.saveSyncState(uid, _syncState);
+    await _storageService.saveMessages(uid, _messages);
 
     if (_activeUserId.isNotEmpty) {
       final res = await _apiService.deletePetRemote(id);
@@ -1124,6 +1190,7 @@ class PetProvider with ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _stopMessagePolling();
     super.dispose();
   }

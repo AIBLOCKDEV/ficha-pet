@@ -931,4 +931,178 @@ void main() {
     expect(find.text('PDF Récipe'), findsOneWidget);
     expect(find.textContaining('Alarma activa cada 8h'), findsOneWidget);
   });
+
+  testWidgets('PrescriptionsWidget and PetMessagesWidget render without overflow on a 360px phone', (tester) async {
+    tester.view.physicalSize = const Size(360, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final pet = Pet.empty().copyWith(
+      id: 7,
+      ownerId: 'usr_owner',
+      linkedVetIds: ['usr_vet'],
+      name: 'Toby',
+      type: 'dog',
+      prescriptions: [
+        Prescription(
+          id: 'rx_narrow',
+          vetId: 'usr_vet',
+          vetName: 'Dra. Maria Fernanda de los Angeles Gutierrez',
+          clinicName: 'Clinica Veterinaria Integral del Norte',
+          diagnosis: 'Dermatitis atopica cronica con sobreinfeccion bacteriana',
+          items: [
+            PrescriptionItem(
+              id: 'it_n',
+              medicine: 'Cefalexina 500 mg comprimidos recubiertos',
+              dose: '1 comprimido',
+              intervalHours: 12,
+              durationDays: 14,
+            ),
+          ],
+          createdAt: '2026-12-02T09:00:00Z',
+          updatedAt: '2026-12-02T09:00:00Z',
+        ),
+      ],
+    );
+
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    await session.saveToken('tok_vet');
+    final api = ApiService(
+      client: MockClient((req) async {
+        if (req.url.path.endsWith('/pets/sync')) {
+          return http.Response(
+            json.encode({
+              'pets': [pet.toJson()],
+              'activePetIds': [7],
+              'deletedIds': [],
+              'messages': [
+                {
+                  'id': 'm_long',
+                  'petId': 7,
+                  'senderId': 'usr_owner',
+                  'senderName': 'Juan Sebastian Alejandro Rodriguez Montenegro',
+                  'senderRole': 'owner',
+                  'body': 'Hola doctora',
+                  'readBy': ['usr_owner', 'usr_vet'],
+                  'createdAt': '2026-12-02T10:00:00Z',
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 200);
+      }),
+      sessionStorage: session,
+    );
+    final media = MediaStorageService(baseDirProvider: () async => tempDir);
+    final storage = StorageService(baseDirProvider: () async => tempDir, mediaStorage: media);
+    final petProvider = PetProvider(storageService: storage, mediaStorage: media, apiService: api);
+    await petProvider.setActiveUser(const AppUser(
+      id: 'usr_vet',
+      name: 'Dra. Maria',
+      email: 'vet@test.com',
+      role: 'vet',
+      createdAt: '2026-12-01T10:00:00Z',
+    ));
+    final auth = AuthProvider(apiService: api, sessionStorage: session);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: auth),
+          ChangeNotifierProvider<PetProvider>.value(value: petProvider),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  PrescriptionsWidget(pet: petProvider.getPetById(7)!),
+                  PetMessagesWidget(pet: petProvider.getPetById(7)!),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('PDF Récipe'), findsOneWidget);
+    expect(find.textContaining('Juan Sebastian'), findsOneWidget);
+  });
+
+  testWidgets('Pin observation dialog disposes TextEditingController cleanly across close animation', (tester) async {
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    await session.saveToken('tok_vet');
+    final pet = Pet.empty().copyWith(
+      id: 6602,
+      ownerId: 'usr_owner',
+      linkedVetIds: ['usr_vet'],
+      name: 'Nala',
+      type: 'cat',
+    );
+    const vetUser = AppUser(
+      id: 'usr_vet',
+      name: 'Dr. Ruiz',
+      email: 'vet@test.com',
+      role: 'vet',
+      createdAt: '2026-12-01T10:00:00Z',
+    );
+    final api = ApiService(
+      client: MockClient((req) async {
+        if (req.url.path.endsWith('/auth/login')) {
+          return http.Response(
+            json.encode({'token': 'tok_vet', 'user': vetUser.toJson()}),
+            200,
+          );
+        }
+        if (req.url.path.endsWith('/pets/sync')) {
+          return http.Response(
+            json.encode({
+              'pets': [pet.toJson()],
+              'activePetIds': [6602],
+              'deletedIds': [],
+              'messages': [],
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 200);
+      }),
+      sessionStorage: session,
+    );
+    final media = MediaStorageService(baseDirProvider: () async => tempDir);
+    final storage = StorageService(baseDirProvider: () async => tempDir, mediaStorage: media);
+    final auth = AuthProvider(apiService: api, sessionStorage: session);
+    await auth.login(email: 'vet@test.com', password: 'Password123');
+    final petProvider = PetProvider(storageService: storage, mediaStorage: media, apiService: api);
+    await petProvider.setActiveUser(vetUser);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: auth),
+          ChangeNotifierProvider<PetProvider>.value(value: petProvider),
+        ],
+        child: const MaterialApp(
+          home: ViewPetScreen(petId: 6602),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Anclar en observación'));
+    await tester.pumpAndSettle();
+    expect(find.text('Anclar a Nala en observación'), findsOneWidget);
+    await tester.tap(find.text('Cancelar'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
 }

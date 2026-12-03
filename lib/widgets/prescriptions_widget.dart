@@ -108,40 +108,48 @@ class PrescriptionsWidget extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      rx.diagnosis.isNotEmpty
-                          ? rx.diagnosis
-                          : 'Indicaciones médicas',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '${vetLine.isNotEmpty ? "$vetLine · " : ""}${formatDateTime(rx.createdAt)}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
+              Text(
+                rx.diagnosis.isNotEmpty
+                    ? rx.diagnosis
+                    : 'Indicaciones médicas',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  color: scheme.onSurface,
                 ),
               ),
+              const SizedBox(height: 2),
+              Text(
+                '${vetLine.isNotEmpty ? "$vetLine · " : ""}${formatDateTime(rx.createdAt)}',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 8),
               Wrap(
                 spacing: 4,
+                runSpacing: 4,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   OutlinedButton.icon(
-                    onPressed: () => PDFService().exportPrescriptionPdf(pet, rx),
+                    onPressed: () async {
+                      try {
+                        await PDFService().exportPrescriptionPdf(pet, rx);
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              behavior: SnackBarBehavior.floating,
+                              content: Text('No se pudo exportar el PDF: $e'),
+                            ),
+                          );
+                        }
+                      }
+                    },
                     icon: const Icon(Icons.picture_as_pdf_rounded, size: 16),
                     label: const Text('PDF Récipe'),
                   ),
@@ -348,6 +356,7 @@ class _DraftItem {
   final TextEditingController medicine;
   final TextEditingController dose;
   final TextEditingController notes;
+  final String startAt;
   int intervalHours;
   int durationDays;
   bool isActive;
@@ -357,6 +366,7 @@ class _DraftItem {
     String medicine = '',
     String dose = '',
     String notes = '',
+    this.startAt = '',
     this.intervalHours = 8,
     this.durationDays = 7,
     this.isActive = true,
@@ -409,6 +419,7 @@ class _PrescriptionEditorDialogState extends State<_PrescriptionEditorDialog> {
             medicine: item.medicine,
             dose: item.dose,
             notes: item.notes,
+            startAt: item.startAt,
             intervalHours: item.intervalHours,
             durationDays: item.durationDays,
             isActive: item.isActive,
@@ -443,6 +454,7 @@ class _PrescriptionEditorDialogState extends State<_PrescriptionEditorDialog> {
           dose: d.dose.text.trim(),
           intervalHours: d.intervalHours,
           durationDays: d.durationDays,
+          startAt: d.startAt,
           notes: d.notes.text.trim(),
           isActive: d.isActive,
         ),
@@ -497,6 +509,7 @@ class _PrescriptionEditorDialogState extends State<_PrescriptionEditorDialog> {
               const SizedBox(height: 12),
               for (var i = 0; i < _items.length; i++) ...[
                 Card(
+                  key: ValueKey(_items[i].id),
                   margin: const EdgeInsets.only(bottom: 10),
                   child: Padding(
                     padding: const EdgeInsets.all(10),
@@ -536,6 +549,7 @@ class _PrescriptionEditorDialogState extends State<_PrescriptionEditorDialog> {
                             const SizedBox(width: 8),
                             Expanded(
                               child: DropdownButtonFormField<int>(
+                                isExpanded: true,
                                 initialValue:
                                     _intervals.contains(_items[i].intervalHours)
                                         ? _items[i].intervalHours
@@ -565,26 +579,43 @@ class _PrescriptionEditorDialogState extends State<_PrescriptionEditorDialog> {
                           children: [
                             SizedBox(
                               width: 110,
-                              child: DropdownButtonFormField<int>(
-                                initialValue:
-                                    [1, 3, 5, 7, 10, 14, 21, 30]
-                                            .contains(_items[i].durationDays)
-                                        ? _items[i].durationDays
-                                        : 7,
-                                decoration: const InputDecoration(
-                                  labelText: 'Duración',
-                                ),
-                                items: [1, 3, 5, 7, 10, 14, 21, 30]
-                                    .map(
-                                      (d) => DropdownMenuItem<int>(
-                                        value: d,
-                                        child: Text('$d d'),
-                                      ),
-                                    )
-                                    .toList(),
-                                onChanged: (val) => setState(() {
-                                  _items[i].durationDays = val ?? 7;
-                                }),
+                              child: Builder(
+                                builder: (_) {
+                                  final durationOpts = {
+                                    1,
+                                    3,
+                                    5,
+                                    7,
+                                    10,
+                                    14,
+                                    21,
+                                    30,
+                                    if (_items[i].durationDays > 0)
+                                      _items[i].durationDays,
+                                  }.toList()
+                                    ..sort();
+                                  final currentDur = _items[i].durationDays > 0
+                                      ? _items[i].durationDays
+                                      : 7;
+                                  return DropdownButtonFormField<int>(
+                                    isExpanded: true,
+                                    initialValue: currentDur,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Duración',
+                                    ),
+                                    items: durationOpts
+                                        .map(
+                                          (d) => DropdownMenuItem<int>(
+                                            value: d,
+                                            child: Text('$d d'),
+                                          ),
+                                        )
+                                        .toList(),
+                                    onChanged: (val) => setState(() {
+                                      _items[i].durationDays = val ?? 7;
+                                    }),
+                                  );
+                                },
                               ),
                             ),
                             const SizedBox(width: 8),

@@ -524,4 +524,140 @@ void main() {
     await provider.setActiveUser(null);
     provider.dispose();
   });
+
+  test('PetProvider audit fixes: own-pet pin guard, offline pin revert, vet-owner authorship, orphan message pruning', () async {
+    SharedPreferences.setMockInitialValues({});
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    await session.saveToken('tok_vet');
+    var pinOffline = false;
+
+    final ownPet = _makePet(name: 'PropiaVet')
+      ..id = 50
+      ..ownerId = 'usr_vet';
+    final linkedPet = _makePet(name: 'Paciente')
+      ..id = 51
+      ..ownerId = 'usr_owner'
+      ..linkedVetIds = ['usr_vet'];
+    final serverPets = <int, Map<String, dynamic>>{
+      50: ownPet.toJson(),
+      51: linkedPet.toJson(),
+    };
+
+    final client = MockClient((req) async {
+      final path = req.url.path;
+      final putMatch = RegExp(r'/pets/(\d+)$').firstMatch(path);
+      if (req.method == 'PUT' && putMatch != null) {
+        final id = int.parse(putMatch.group(1)!);
+        final decoded = json.decode(req.body) as Map<String, dynamic>;
+        final petMap = Map<String, dynamic>.from(decoded['pet'] as Map<String, dynamic>);
+        serverPets[id] = petMap;
+        return http.Response(json.encode({'pet': petMap}), 200);
+      }
+      if (req.method == 'POST' && path.endsWith('/pets/sync')) {
+        return http.Response(
+          json.encode({
+            'pets': serverPets.values.toList(),
+            'activePetIds': serverPets.keys.toList(),
+            'deletedIds': [],
+            'messages': [
+              {
+                'id': 'orphan_1',
+                'petId': 999,
+                'senderId': 'usr_other',
+                'senderName': 'X',
+                'senderRole': 'owner',
+                'body': 'huérfano',
+                'readBy': ['usr_other'],
+                'createdAt': '2026-12-02T08:00:00Z',
+              },
+              {
+                'id': 'valid_1',
+                'petId': 51,
+                'senderId': 'usr_owner',
+                'senderName': 'Dueño',
+                'senderRole': 'owner',
+                'body': 'Tiene tos',
+                'readBy': ['usr_owner'],
+                'createdAt': '2026-12-02T08:05:00Z',
+              },
+            ],
+            'serverTime': DateTime.now().toUtc().toIso8601String(),
+          }),
+          200,
+        );
+      }
+      if (req.method == 'PATCH' && path.endsWith('/pin')) {
+        if (pinOffline) throw const SocketException('Offline');
+        return http.Response(json.encode({'error': 'forbidden'}), 403);
+      }
+      return http.Response('{}', 404);
+    });
+
+    final api = ApiService(client: client, sessionStorage: session);
+    final media = MediaStorageService(baseDirProvider: () async => tempDir);
+    final storage = StorageService(baseDirProvider: () async => tempDir, mediaStorage: media);
+    final provider = PetProvider(storageService: storage, mediaStorage: media, apiService: api);
+
+    await provider.setActiveUser(AppUser(
+      id: 'usr_vet',
+      name: 'Dr. Ruiz',
+      email: 'vet@test.com',
+      role: 'vet',
+      createdAt: DateTime.now().toIso8601String(),
+    ));
+    expect(provider.pets.length, 2);
+
+    // #6: orphan messages for pets not in _pets are pruned
+    expect(provider.totalUnreadMessagesCount, 1);
+    expect(provider.messagesForPet(999), isEmpty);
+
+    // #2a: vet cannot pin own pet; pet must NOT be removed locally
+    await expectLater(
+      provider.toggleVetPin(50, isPinned: true, pinnedNote: 'x'),
+      throwsStateError,
+    );
+    expect(provider.getPetById(50), isNotNull);
+    expect(provider.getPetById(50)!.isPinned, isFalse);
+
+    // #2b: offline pin reverts optimistic state and throws
+    pinOffline = true;
+    await expectLater(
+      provider.toggleVetPin(51, isPinned: true, pinnedNote: 'Post-op'),
+      throwsStateError,
+    );
+    expect(provider.getPetById(51)!.isPinned, isFalse);
+
+    // #5: vet editing own pet keeps vet authorship on history and exams
+    final own = provider.getPetById(50)!;
+    await provider.updatePet(own.copyWith(
+      medicalHistory: [
+        MedicalHistoryEntry(
+          id: 'h_own_vet',
+          date: '2026-12-02T09:00:00Z',
+          text: '[Vet: Dr. Ruiz] Control propio',
+          authorRole: 'vet',
+          authorId: 'usr_vet',
+          authorName: 'Dr. Ruiz',
+        ),
+      ],
+      files: own.files.copyWith(exams: [
+        ExamFile(
+          id: 'ex_own_vet',
+          name: 'rx.jpg',
+          type: 'image/jpeg',
+          data: 'abc',
+          authorRole: 'vet',
+          authorId: 'usr_vet',
+          authorName: 'Dr. Ruiz',
+        ),
+      ]),
+    ));
+    final savedOwn = provider.getPetById(50)!;
+    expect(savedOwn.medicalHistory.single.authorRole, 'vet');
+    expect(savedOwn.medicalHistory.single.text, startsWith('[Vet:'));
+    expect(savedOwn.files.exams.single.authorRole, 'vet');
+
+    await provider.setActiveUser(null);
+    provider.dispose();
+  });
 }

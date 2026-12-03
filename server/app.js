@@ -254,6 +254,9 @@ function createApp({
           throw new HttpError(403, 'Solo veterinarios vinculados pueden anclar este paciente');
         }
         const body = await parseJsonBody(req, maxBodyBytes);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          throw new HttpError(400, 'Cuerpo JSON inválido');
+        }
         const updated = store.setVetPin(user.id, petId, {
           isPinned: body.isPinned === true,
           note: typeof body.note === 'string' ? body.note : '',
@@ -292,6 +295,9 @@ function createApp({
             throw new HttpError(429, 'Demasiados mensajes enviados; espera unos minutos');
           }
           const body = await parseJsonBody(req, maxBodyBytes);
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            throw new HttpError(400, 'Cuerpo JSON inválido');
+          }
           const text = typeof body.body === 'string' ? body.body.trim() : '';
           if (!text || text.length > 500) {
             throw new HttpError(400, 'El mensaje debe tener entre 1 y 500 caracteres');

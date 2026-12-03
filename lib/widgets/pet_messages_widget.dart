@@ -132,34 +132,44 @@ class _PetMessagesWidgetState extends State<PetMessagesWidget> {
                       children: [
                         Row(
                           children: [
-                            Text(
-                              '${msg.senderName.isNotEmpty ? msg.senderName : (isVetMsg ? "Veterinario" : "Tutor")}${isMine ? " (Tú)" : ""}',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: scheme.onSurface,
+                            Expanded(
+                              child: Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      '${msg.senderName.isNotEmpty ? msg.senderName : (isVetMsg ? "Veterinario" : "Tutor")}${isMine ? " (Tú)" : ""}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: scheme.onSurface,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 1,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: scheme.surface,
+                                      borderRadius: BorderRadius.circular(100),
+                                    ),
+                                    child: Text(
+                                      isVetMsg ? 'Veterinario' : 'Dueño',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 1,
-                              ),
-                              decoration: BoxDecoration(
-                                color: scheme.surface,
-                                borderRadius: BorderRadius.circular(100),
-                              ),
-                              child: Text(
-                                isVetMsg ? 'Veterinario' : 'Dueño',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w600,
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                            const Spacer(),
+                            const SizedBox(width: 8),
                             Text(
                               formatDateTime(msg.createdAt),
                               style: TextStyle(
@@ -182,6 +192,17 @@ class _PetMessagesWidgetState extends State<PetMessagesWidget> {
                   );
                 }),
               const SizedBox(height: 8),
+              if (!provider.isActiveUserVet && widget.pet.linkedVetIds.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    'Comparte el QR clínico con tu veterinario para activar avisos directos.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
               Row(
                 children: [
                   Expanded(

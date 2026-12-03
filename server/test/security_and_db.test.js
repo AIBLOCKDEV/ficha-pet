@@ -370,3 +370,24 @@ test('DbStore protects vet-authored records from owner edits, manages per-vet pi
   assert.deepEqual(msgs[0].readBy, ['usr_owner', 'usr_vet']);
   db.close();
 });
+
+test('linkVetToPet and unlinkVetFromPet bump pets.updated_at so delta sync delivers linkedVetIds changes', async () => {
+  const db = openDatabase(':memory:');
+  const store = new DbStore(db);
+  store.createUser({ id: 'usr_o2', name: 'Ana', email: 'ana2@fichapet.com', passwordHash: hashPassword('Password123'), role: 'owner' });
+  store.createUser({ id: 'usr_v2', name: 'Dr. Leo', email: 'leo2@fichapet.com', passwordHash: hashPassword('Password123'), role: 'vet' });
+  store.upsertPetForOwner('usr_o2', { id: 30001, shareCode: 'FP-DELTA001', name: 'Nala', type: 'cat' });
+
+  const before = store.findPetById(30001, 'usr_o2').updatedAt;
+  await new Promise((r) => setTimeout(r, 5));
+  store.linkVetToPet('usr_v2', 'FP-DELTA001');
+  const afterLink = store.findPetById(30001, 'usr_o2');
+  assert.ok(afterLink.updatedAt > before, 'link must bump updated_at');
+  assert.ok(afterLink.linkedVetIds.includes('usr_v2'));
+
+  await new Promise((r) => setTimeout(r, 5));
+  store.unlinkVetFromPet('usr_v2', 30001);
+  const afterUnlink = store.findPetById(30001, 'usr_o2');
+  assert.ok(afterUnlink.updatedAt > afterLink.updatedAt, 'unlink must bump updated_at');
+  db.close();
+});

@@ -15,6 +15,7 @@ import 'package:ficha_pet/widgets/exams_widget.dart';
 import 'package:ficha_pet/widgets/care_assistant_widget.dart';
 import 'package:ficha_pet/widgets/prescriptions_widget.dart';
 import 'package:ficha_pet/widgets/pet_messages_widget.dart';
+import 'package:ficha_pet/widgets/pin_observation_dialog.dart';
 import 'package:ficha_pet/services/pdf_service.dart';
 import 'package:ficha_pet/services/qr_service.dart';
 
@@ -189,7 +190,7 @@ class ViewPetScreen extends StatelessWidget {
                                             pet,
                                           ),
                                 ),
-                              if (isVet && pet.id != null)
+                              if (isLinkedPatient && pet.id != null)
                                 ActionChip(
                                   avatar: Icon(
                                     pet.isPinned
@@ -445,48 +446,23 @@ class ViewPetScreen extends StatelessWidget {
     Pet pet,
   ) async {
     if (pet.id == null) return;
-    final controller = TextEditingController(text: pet.pinnedNote);
-    final result = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(pet.isPinned
-            ? 'Paciente en observación'
-            : 'Anclar en observación'),
-        content: TextField(
-          controller: controller,
-          decoration: const InputDecoration(
-            labelText: 'Motivo o nota de observación',
-            hintText: 'Ej: Post-operatorio 48h, hidratación',
-          ),
-        ),
-        actions: [
-          if (pet.isPinned)
-            TextButton(
-              onPressed: () async {
-                Navigator.pop(dialogContext, false);
-                await provider.toggleVetPin(pet.id!, isPinned: false);
-              },
-              child: const Text('Quitar anclaje'),
-            )
-          else
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Cancelar'),
-            ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Guardar'),
-          ),
-        ],
-      ),
+    final messenger = ScaffoldMessenger.of(context);
+    final result = await showPinObservationDialog(
+      context,
+      petName: pet.name,
+      isCurrentlyPinned: pet.isPinned,
+      initialNote: pet.pinnedNote,
     );
-    final note = controller.text;
-    controller.dispose();
-    if (result == true) {
+    if (result == null) return;
+    try {
       await provider.toggleVetPin(
         pet.id!,
-        isPinned: true,
-        pinnedNote: note,
+        isPinned: result.isPinned,
+        pinnedNote: result.note,
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(behavior: SnackBarBehavior.floating, content: Text('$e')),
       );
     }
   }

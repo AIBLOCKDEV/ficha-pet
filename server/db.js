@@ -701,12 +701,19 @@ class DbStore {
     const pet = this.findPetByShareCode(shareCode);
     if (!pet) return null;
     if (pet.ownerId === vetId) return this.findPetById(pet.id, vetId);
-    this.db
+    const nowIso = new Date().toISOString();
+    const res = this.db
       .prepare(
         `INSERT OR IGNORE INTO vet_patients (vet_id, pet_id, linked_at)
          VALUES (?, ?, ?)`
       )
-      .run(String(vetId), Number(pet.id), new Date().toISOString());
+      .run(String(vetId), Number(pet.id), nowIso);
+    if (res.changes > 0) {
+      // Avanza updated_at para que el sync delta del dueño reciba linkedVetIds
+      this.db
+        .prepare('UPDATE pets SET updated_at = ? WHERE id = ?')
+        .run(nowIso, Number(pet.id));
+    }
     return this.findPetById(pet.id, vetId);
   }
 
@@ -714,6 +721,11 @@ class DbStore {
     const res = this.db
       .prepare('DELETE FROM vet_patients WHERE vet_id = ? AND pet_id = ?')
       .run(String(vetId), Number(petId));
+    if (res.changes > 0) {
+      this.db
+        .prepare('UPDATE pets SET updated_at = ? WHERE id = ?')
+        .run(new Date().toISOString(), Number(petId));
+    }
     return res.changes > 0;
   }
 

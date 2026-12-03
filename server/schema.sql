@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
     theme_mode TEXT NOT NULL DEFAULT 'light',
     push_enabled INTEGER NOT NULL DEFAULT 1,
     advance_days INTEGER NOT NULL DEFAULT 14,
+    is_suspended INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 
@@ -81,3 +82,44 @@ CREATE TABLE IF NOT EXISTS deleted_pets (
 );
 
 CREATE INDEX IF NOT EXISTS idx_deleted_pets_owner_time ON deleted_pets(owner_id, deleted_at);
+
+CREATE TABLE IF NOT EXISTS support_tickets (
+    id TEXT PRIMARY KEY,
+    user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    user_name TEXT NOT NULL DEFAULT '',
+    user_email TEXT NOT NULL DEFAULT '',
+    user_role TEXT NOT NULL DEFAULT 'owner',
+    clinic_name TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'other',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    app_version TEXT NOT NULL DEFAULT '',
+    platform TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    priority TEXT NOT NULL DEFAULT 'normal',
+    admin_reply TEXT NOT NULL DEFAULT '',
+    admin_notes TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    resolved_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_support_tickets_user_time ON support_tickets(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_support_tickets_status_time ON support_tickets(status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS telemetry_events (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL DEFAULT 'client',
+    level TEXT NOT NULL DEFAULT 'error',
+    error_type TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL,
+    stack_excerpt TEXT NOT NULL DEFAULT '',
+    route TEXT NOT NULL DEFAULT '',
+    app_version TEXT NOT NULL DEFAULT '',
+    platform TEXT NOT NULL DEFAULT '',
+    user_role TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_telemetry_events_time ON telemetry_events(created_at DESC);

@@ -30,6 +30,7 @@ function openDatabase(dbPath) {
   const schemaPath = path.join(__dirname, 'schema.sql');
   const ddl = fs.readFileSync(schemaPath, 'utf8');
   db.exec(ddl);
+  ensureColumn(db, 'users', 'is_suspended', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'pets', 'prescriptions_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'pets', 'clinical_locks_json', "TEXT NOT NULL DEFAULT '{}'");
   ensureColumn(db, 'vet_patients', 'is_pinned', 'INTEGER NOT NULL DEFAULT 0');
@@ -136,6 +137,7 @@ function mapUserRow(row) {
     themeMode: row.theme_mode || 'light',
     pushEnabled: Number(row.push_enabled) === 1,
     advanceDays: Number(row.advance_days) || 14,
+    isSuspended: Number(row.is_suspended) === 1,
     createdAt: row.created_at,
   };
 }
@@ -277,9 +279,18 @@ class DbStore {
   }
 
   deleteUserCascade(userId) {
+    const uid = String(userId);
+    // Anonimiza los tickets creados por el usuario antes de eliminar su cuenta
+    this.db
+      .prepare(
+        `UPDATE support_tickets
+         SET user_id = NULL, user_name = '', user_email = '', clinic_name = ''
+         WHERE user_id = ?`
+      )
+      .run(uid);
     const res = this.db
       .prepare('DELETE FROM users WHERE id = ?')
-      .run(String(userId));
+      .run(uid);
     return res.changes > 0;
   }
 
@@ -861,6 +872,374 @@ class DbStore {
       messages,
       serverTime,
     };
+  }
+
+  _mapTicketRow(row, { includeAdminFields = false } = {}) {
+    if (!row) return null;
+    const base = {
+      id: row.id,
+      userId: row.user_id ?? null,
+      userName: row.user_name || '',
+      userRole: row.user_role === 'vet' ? 'vet' : 'owner',
+      clinicName: row.clinic_name || '',
+      category: row.category || 'other',
+      title: row.title || '',
+      description: row.description || '',
+      appVersion: row.app_version || '',
+      platform: row.platform || '',
+      status: row.status || 'open',
+      priority: row.priority || 'normal',
+      adminReply: row.admin_reply || '',
+      tags: parseJsonSafe(row.tags_json, []),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      resolvedAt: row.resolved_at || '',
+    };
+    if (includeAdminFields) {
+      base.userEmail = row.user_email || '';
+      base.adminNotes = row.admin_notes || '';
+    }
+    return base;
+  }
+
+  createSupportTicket({
+    user,
+    category,
+    title,
+    description,
+    appVersion = '',
+    platform = '',
+  }) {
+    const allowedCats = new Set(['feature_request', 'bug', 'clinical_workflow', 'ux', 'other']);
+    const cleanCat = allowedCats.has(category) ? category : 'other';
+    const id = `tkt_${crypto.randomUUID()}`;
+    const nowIso = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO support_tickets (
+          id, user_id, user_name, user_email, user_role, clinic_name,
+          category, title, description, app_version, platform,
+          status, priority, admin_reply, admin_notes, tags_json,
+          created_at, updated_at, resolved_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 'normal', '', '', '[]', ?, ?, '')`
+      )
+      .run(
+        id,
+        user.id,
+        user.name || '',
+        user.email || '',
+        user.role === 'vet' ? 'vet' : 'owner',
+        user.clinicName || '',
+        cleanCat,
+        String(title).trim().slice(0, 140),
+        String(description).trim().slice(0, 2000),
+        String(appVersion || '').slice(0, 40),
+        String(platform || '').slice(0, 40),
+        nowIso,
+        nowIso
+      );
+    const row = this.db.prepare('SELECT * FROM support_tickets WHERE id = ?').get(id);
+    return this._mapTicketRow(row, { includeAdminFields: false });
+  }
+
+  listSupportTicketsForUser(userId) {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM support_tickets
+         WHERE user_id = ?
+         ORDER BY created_at DESC LIMIT 100`
+      )
+      .all(String(userId));
+    return rows.map((r) => this._mapTicketRow(r, { includeAdminFields: false }));
+  }
+
+  adminListTickets({ status = '', category = '', role = '', q = '', limit = 200 } = {}) {
+    const clauses = [];
+    const params = [];
+    if (status) {
+      clauses.push('status = ?');
+      params.push(String(status));
+    }
+    if (category) {
+      clauses.push('category = ?');
+      params.push(String(category));
+    }
+    if (role) {
+      clauses.push('user_role = ?');
+      params.push(String(role));
+    }
+    if (q && String(q).trim()) {
+      const like = `%${String(q).trim()}%`;
+      clauses.push('(title LIKE ? OR description LIKE ? OR user_name LIKE ? OR user_email LIKE ?)');
+      params.push(like, like, like, like);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 1000);
+    const rows = this.db
+      .prepare(`SELECT * FROM support_tickets ${where} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params, safeLimit);
+    return rows.map((r) => this._mapTicketRow(r, { includeAdminFields: true }));
+  }
+
+  adminUpdateTicket(ticketId, updates = {}) {
+    const existing = this.db
+      .prepare('SELECT * FROM support_tickets WHERE id = ?')
+      .get(String(ticketId));
+    if (!existing) return null;
+
+    const allowedStatuses = new Set(['open', 'in_review', 'resolved', 'closed']);
+    const allowedPriorities = new Set(['low', 'normal', 'high', 'urgent']);
+    const nextStatus = allowedStatuses.has(updates.status) ? updates.status : existing.status;
+    const nextPriority = allowedPriorities.has(updates.priority) ? updates.priority : existing.priority;
+    const nextReply = typeof updates.adminReply === 'string'
+      ? updates.adminReply.trim().slice(0, 2000)
+      : existing.admin_reply;
+    const nextNotes = typeof updates.adminNotes === 'string'
+      ? updates.adminNotes.trim().slice(0, 2000)
+      : existing.admin_notes;
+    const nextTags = Array.isArray(updates.tags)
+      ? updates.tags.map((t) => String(t).trim().slice(0, 40)).filter(Boolean).slice(0, 12)
+      : parseJsonSafe(existing.tags_json, []);
+
+    const nowIso = new Date().toISOString();
+    const resolvedAt =
+      (nextStatus === 'resolved' || nextStatus === 'closed') && !existing.resolved_at
+        ? nowIso
+        : (nextStatus === 'open' || nextStatus === 'in_review' ? '' : existing.resolved_at);
+
+    this.db
+      .prepare(
+        `UPDATE support_tickets
+         SET status = ?, priority = ?, admin_reply = ?, admin_notes = ?, tags_json = ?,
+             updated_at = ?, resolved_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        nextStatus,
+        nextPriority,
+        nextReply,
+        nextNotes,
+        JSON.stringify(nextTags),
+        nowIso,
+        resolvedAt,
+        String(ticketId)
+      );
+    const updated = this.db.prepare('SELECT * FROM support_tickets WHERE id = ?').get(String(ticketId));
+    return this._mapTicketRow(updated, { includeAdminFields: true });
+  }
+
+  recordTelemetryEvent({
+    source = 'client',
+    level = 'error',
+    errorType = '',
+    message = '',
+    stackExcerpt = '',
+    route = '',
+    appVersion = '',
+    platform = '',
+    userRole = '',
+  }) {
+    const id = `tel_${crypto.randomUUID()}`;
+    const nowIso = new Date().toISOString();
+    const cleanSource = source === 'server' ? 'server' : 'client';
+    const allowedLevels = new Set(['info', 'warning', 'error', 'fatal']);
+    const cleanLevel = allowedLevels.has(level) ? level : 'error';
+
+    this.db
+      .prepare(
+        `INSERT INTO telemetry_events (
+          id, source, level, error_type, message, stack_excerpt,
+          route, app_version, platform, user_role, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        cleanSource,
+        cleanLevel,
+        String(errorType || '').slice(0, 120),
+        String(message || '').slice(0, 600),
+        String(stackExcerpt || '').slice(0, 1200),
+        String(route || '').slice(0, 120),
+        String(appVersion || '').slice(0, 40),
+        String(platform || '').slice(0, 40),
+        String(userRole || '').slice(0, 20),
+        nowIso
+      );
+
+    // Poda eventos antiguos para mantener máximo 5000 registros
+    this.db
+      .prepare(
+        `DELETE FROM telemetry_events
+         WHERE id NOT IN (
+           SELECT id FROM telemetry_events ORDER BY created_at DESC LIMIT 5000
+         )`
+      )
+      .run();
+
+    return {
+      id,
+      source: cleanSource,
+      level: cleanLevel,
+      errorType: String(errorType || '').slice(0, 120),
+      message: String(message || '').slice(0, 600),
+      stackExcerpt: String(stackExcerpt || '').slice(0, 1200),
+      route: String(route || '').slice(0, 120),
+      appVersion: String(appVersion || '').slice(0, 40),
+      platform: String(platform || '').slice(0, 40),
+      userRole: String(userRole || '').slice(0, 20),
+      createdAt: nowIso,
+    };
+  }
+
+  adminListTelemetry({ level = '', source = '', limit = 150 } = {}) {
+    const clauses = [];
+    const params = [];
+    if (level) {
+      clauses.push('level = ?');
+      params.push(String(level));
+    }
+    if (source) {
+      clauses.push('source = ?');
+      params.push(String(source));
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const safeLimit = Math.min(Math.max(Number(limit) || 150, 1), 1000);
+    const rows = this.db
+      .prepare(`SELECT * FROM telemetry_events ${where} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params, safeLimit);
+    return rows.map((r) => ({
+      id: r.id,
+      source: r.source,
+      level: r.level,
+      errorType: r.error_type,
+      message: r.message,
+      stackExcerpt: r.stack_excerpt,
+      route: r.route,
+      appVersion: r.app_version,
+      platform: r.platform,
+      userRole: r.user_role,
+      createdAt: r.created_at,
+    }));
+  }
+
+  adminListUsers({ role = '', q = '', limit = 200 } = {}) {
+    const clauses = [];
+    const params = [];
+    if (role === 'vet' || role === 'owner') {
+      clauses.push('u.role = ?');
+      params.push(role);
+    }
+    if (q && String(q).trim()) {
+      const like = `%${String(q).trim()}%`;
+      clauses.push('(u.name LIKE ? OR u.email LIKE ? OR u.clinic_name LIKE ? OR u.phone LIKE ?)');
+      params.push(like, like, like, like);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 1000);
+    const rows = this.db
+      .prepare(
+        `SELECT u.*,
+                (SELECT COUNT(*) FROM pets p WHERE p.owner_id = u.id) AS owned_pets_count,
+                (SELECT COUNT(*) FROM vet_patients vp WHERE vp.vet_id = u.id) AS linked_pets_count
+         FROM users u
+         ${where}
+         ORDER BY u.created_at DESC LIMIT ?`
+      )
+      .all(...params, safeLimit);
+
+    return rows.map((r) => ({
+      ...mapUserRow(r),
+      ownedPetsCount: Number(r.owned_pets_count) || 0,
+      linkedPetsCount: Number(r.linked_pets_count) || 0,
+    }));
+  }
+
+  adminGetUserDetail(userId) {
+    const user = this.findUserById(userId);
+    if (!user) return null;
+    const pets = this.listPetsForUser(userId);
+    const tickets = this.listSupportTicketsForUser(userId);
+    return { user, pets, tickets };
+  }
+
+  adminUpdateUser(userId, updates = {}) {
+    const current = this.findUserById(userId);
+    if (!current) return null;
+
+    const nextName =
+      typeof updates.name === 'string' && updates.name.trim()
+        ? updates.name.trim()
+        : current.name;
+    const nextPhone =
+      typeof updates.phone === 'string' ? updates.phone.trim() : current.phone;
+    const nextRole =
+      updates.role === 'vet' || updates.role === 'owner' ? updates.role : current.role;
+    const nextClinic =
+      typeof updates.clinicName === 'string'
+        ? updates.clinicName.trim()
+        : current.clinicName;
+    const nextSuspended =
+      typeof updates.isSuspended === 'boolean' ? updates.isSuspended : current.isSuspended;
+
+    this.db
+      .prepare(
+        `UPDATE users
+         SET name = ?, phone = ?, role = ?, clinic_name = ?, is_suspended = ?
+         WHERE id = ?`
+      )
+      .run(
+        nextName,
+        nextPhone,
+        nextRole,
+        nextClinic,
+        nextSuspended ? 1 : 0,
+        String(userId)
+      );
+    return this.findUserById(userId);
+  }
+
+  adminUpdateUserPasswordHash(userId, passwordHash) {
+    const res = this.db
+      .prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+      .run(String(passwordHash), String(userId));
+    return res.changes > 0;
+  }
+
+  adminGetOverviewStats() {
+    const usersTotal = Number(this.db.prepare('SELECT COUNT(*) AS c FROM users').get().c) || 0;
+    const vetsTotal = Number(this.db.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'vet'").get().c) || 0;
+    const ownersTotal = Number(this.db.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'owner'").get().c) || 0;
+    const petsTotal = Number(this.db.prepare('SELECT COUNT(*) AS c FROM pets').get().c) || 0;
+    const openTickets = Number(this.db.prepare("SELECT COUNT(*) AS c FROM support_tickets WHERE status IN ('open', 'in_review')").get().c) || 0;
+    const telemetryErrors = Number(this.db.prepare("SELECT COUNT(*) AS c FROM telemetry_events WHERE level IN ('error', 'fatal')").get().c) || 0;
+
+    const petRows = this.db.prepare('SELECT prescriptions_json FROM pets').all();
+    let activePrescriptions = 0;
+    for (const r of petRows) {
+      const list = parseJsonSafe(r.prescriptions_json, []);
+      for (const rx of list) {
+        if (Array.isArray(rx.items) && rx.items.some((it) => it.isActive !== false)) {
+          activePrescriptions += 1;
+        }
+      }
+    }
+
+    return {
+      totalUsers: usersTotal,
+      totalVets: vetsTotal,
+      totalOwners: ownersTotal,
+      totalPets: petsTotal,
+      activePrescriptions,
+      openTickets,
+      telemetryErrors,
+    };
+  }
+
+  listAllPetsForDataset(limit = 5000) {
+    const rows = this.db
+      .prepare('SELECT * FROM pets ORDER BY updated_at DESC LIMIT ?')
+      .all(Math.min(Math.max(Number(limit) || 5000, 1), 10000));
+    return rows.map((r) => this._hydratePetRow(r, ''));
   }
 }
 

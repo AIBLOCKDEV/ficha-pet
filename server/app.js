@@ -1,5 +1,7 @@
 const http = require('node:http');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const { URL } = require('node:url');
 
 const {
@@ -8,7 +10,14 @@ const {
   signJwt,
   verifyJwt,
   createRateLimiter,
+  generateTemporaryPassword,
 } = require('./security');
+const {
+  buildClinicalDataset,
+  buildFeedbackDataset,
+  serializeJsonl,
+  serializeCsv,
+} = require('./ai_dataset');
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -69,10 +78,13 @@ function createApp({
   maxBodyBytes = 15 * 1024 * 1024,
   trustProxy = process.env.TRUST_PROXY === 'true',
   rateLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 20 }),
+  adminCredentials = { enabled: false, email: '', passwordHash: '' },
 } = {}) {
   if (!store || !jwtSecret) {
     throw new Error('store and jwtSecret are required');
   }
+  const adminLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 15 });
+  const adminDir = path.join(__dirname, 'admin');
 
   function sendJson(res, status, payload) {
     const headers = {
@@ -96,14 +108,54 @@ function createApp({
     }
     const token = authHeader.slice(7).trim();
     const claims = verifyJwt(token, jwtSecret);
-    if (!claims || !claims.sub) {
+    if (!claims || !claims.sub || claims.scope === 'admin') {
       throw new HttpError(401, 'Token inválido o expirado');
     }
     const user = store.findUserById(claims.sub);
     if (!user) {
       throw new HttpError(401, 'Usuario no válido');
     }
+    if (user.isSuspended) {
+      throw new HttpError(403, 'Tu cuenta se encuentra suspendida. Contacta a soporte.');
+    }
     return user;
+  }
+
+  function requireAdmin(req) {
+    if (!adminCredentials || !adminCredentials.enabled) {
+      throw new HttpError(503, 'Consola de administración deshabilitada');
+    }
+    const authHeader = req.headers.authorization || '';
+    if (!authHeader.startsWith('Bearer ')) {
+      throw new HttpError(401, 'Autenticación de administrador requerida');
+    }
+    const token = authHeader.slice(7).trim();
+    const claims = verifyJwt(token, jwtSecret);
+    if (!claims) {
+      throw new HttpError(401, 'Sesión de administrador inválida o expirada');
+    }
+    if (claims.scope !== 'admin' || claims.role !== 'admin') {
+      throw new HttpError(403, 'Acceso exclusivo para administradores');
+    }
+    return claims;
+  }
+
+  function sendAdminAsset(res, filename, contentType) {
+    const filePath = path.join(adminDir, filename);
+    if (!fs.existsSync(filePath)) {
+      return sendJson(res, 404, { error: 'Consola /admin no disponible' });
+    }
+    const content = fs.readFileSync(filePath);
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy':
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+      'Cache-Control': 'no-store',
+    });
+    res.end(content);
   }
 
   return http.createServer(async (req, res) => {
@@ -166,6 +218,9 @@ function createApp({
 
         if (!found || !verifyPassword(password, found.passwordHash)) {
           throw new HttpError(401, 'Credenciales inválidas');
+        }
+        if (found.user.isSuspended) {
+          throw new HttpError(403, 'Cuenta suspendida. Contacta al equipo de soporte.');
         }
 
         const token = signJwt(
@@ -368,10 +423,244 @@ function createApp({
         }
       }
 
+      if (req.method === 'POST' && pathname === '/api/feedback') {
+        const user = requireAuth(req);
+        if (!rateLimiter(`feedback:${user.id}:${getClientIp(req, { trustProxy })}`)) {
+          throw new HttpError(429, 'Demasiadas solicitudes enviadas; espera unos minutos');
+        }
+        const body = await parseJsonBody(req, maxBodyBytes);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          throw new HttpError(400, 'Cuerpo JSON inválido');
+        }
+        const title = String(body.title || '').trim();
+        const description = String(body.description || '').trim();
+        if (title.length < 3 || title.length > 140) {
+          throw new HttpError(400, 'El título debe tener entre 3 y 140 caracteres');
+        }
+        if (description.length < 5 || description.length > 2000) {
+          throw new HttpError(400, 'La descripción debe tener entre 5 y 2000 caracteres');
+        }
+        const ticket = store.createSupportTicket({
+          user,
+          category: String(body.category || 'other'),
+          title,
+          description,
+          appVersion: String(body.appVersion || ''),
+          platform: String(body.platform || ''),
+        });
+        return sendJson(res, 201, { ticket });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/feedback/mine') {
+        const user = requireAuth(req);
+        return sendJson(res, 200, {
+          tickets: store.listSupportTicketsForUser(user.id),
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/telemetry') {
+        const user = requireAuth(req);
+        if (!rateLimiter(`telemetry:${user.id}:${getClientIp(req, { trustProxy })}`)) {
+          throw new HttpError(429, 'Límite de telemetría alcanzado');
+        }
+        const body = await parseJsonBody(req, maxBodyBytes);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          throw new HttpError(400, 'Cuerpo JSON inválido');
+        }
+        const message = String(body.message || '').trim();
+        if (!message) {
+          throw new HttpError(400, 'Mensaje técnico requerido');
+        }
+        const event = store.recordTelemetryEvent({
+          source: 'client',
+          level: String(body.level || 'error'),
+          errorType: String(body.errorType || ''),
+          message,
+          stackExcerpt: String(body.stackExcerpt || ''),
+          route: String(body.route || ''),
+          appVersion: String(body.appVersion || ''),
+          platform: String(body.platform || ''),
+          userRole: user.role,
+        });
+        return sendJson(res, 201, { event });
+      }
+
+      if (req.method === 'GET' && (pathname === '/admin' || pathname === '/admin/')) {
+        return sendAdminAsset(res, 'index.html', 'text/html; charset=utf-8');
+      }
+      if (req.method === 'GET' && pathname === '/admin/styles.css') {
+        return sendAdminAsset(res, 'styles.css', 'text/css; charset=utf-8');
+      }
+      if (req.method === 'GET' && pathname === '/admin/app.js') {
+        return sendAdminAsset(res, 'app.js', 'application/javascript; charset=utf-8');
+      }
+
+      if (req.method === 'POST' && pathname === '/api/admin/login') {
+        if (!adminCredentials || !adminCredentials.enabled) {
+          throw new HttpError(503, 'Consola de administración deshabilitada');
+        }
+        if (!adminLimiter(`admin-login:${getClientIp(req, { trustProxy })}`)) {
+          throw new HttpError(429, 'Demasiados intentos; espera unos minutos');
+        }
+        const body = await parseJsonBody(req, maxBodyBytes);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          throw new HttpError(400, 'Cuerpo JSON inválido');
+        }
+        const email = String(body.email || '').trim().toLowerCase();
+        const password = String(body.password || '');
+        if (
+          email !== adminCredentials.email ||
+          !verifyPassword(password, adminCredentials.passwordHash)
+        ) {
+          throw new HttpError(401, 'Credenciales de administrador inválidas');
+        }
+        const token = signJwt(
+          { sub: 'admin', role: 'admin', scope: 'admin', email },
+          jwtSecret,
+          8 * 60 * 60
+        );
+        return sendJson(res, 200, { token, admin: { email } });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/admin/overview') {
+        requireAdmin(req);
+        return sendJson(res, 200, {
+          stats: store.adminGetOverviewStats(),
+          recentTickets: store.adminListTickets({ limit: 8 }),
+        });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/admin/tickets') {
+        requireAdmin(req);
+        const tickets = store.adminListTickets({
+          status: reqUrl.searchParams.get('status') || '',
+          category: reqUrl.searchParams.get('category') || '',
+          role: reqUrl.searchParams.get('role') || '',
+          q: reqUrl.searchParams.get('q') || '',
+        });
+        return sendJson(res, 200, { tickets });
+      }
+
+      const adminTicketMatch = pathname.match(/^\/api\/admin\/tickets\/([^/]+)$/);
+      if (req.method === 'PATCH' && adminTicketMatch) {
+        requireAdmin(req);
+        const body = await parseJsonBody(req, maxBodyBytes);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          throw new HttpError(400, 'Cuerpo JSON inválido');
+        }
+        const updated = store.adminUpdateTicket(decodeURIComponent(adminTicketMatch[1]), body);
+        if (!updated) {
+          throw new HttpError(404, 'Ticket no encontrado');
+        }
+        return sendJson(res, 200, { ticket: updated });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/admin/users') {
+        requireAdmin(req);
+        const users = store.adminListUsers({
+          role: reqUrl.searchParams.get('role') || '',
+          q: reqUrl.searchParams.get('q') || '',
+        });
+        return sendJson(res, 200, { users });
+      }
+
+      const adminUserResetMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/reset-password$/);
+      if (req.method === 'POST' && adminUserResetMatch) {
+        requireAdmin(req);
+        const userId = decodeURIComponent(adminUserResetMatch[1]);
+        const found = store.findUserById(userId);
+        if (!found) {
+          throw new HttpError(404, 'Usuario no encontrado');
+        }
+        const temporaryPassword = generateTemporaryPassword(12);
+        store.adminUpdateUserPasswordHash(userId, hashPassword(temporaryPassword));
+        return sendJson(res, 200, {
+          userId,
+          email: found.email,
+          temporaryPassword,
+        });
+      }
+
+      const adminUserMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)$/);
+      if (adminUserMatch) {
+        requireAdmin(req);
+        const userId = decodeURIComponent(adminUserMatch[1]);
+        if (req.method === 'GET') {
+          const detail = store.adminGetUserDetail(userId);
+          if (!detail) throw new HttpError(404, 'Usuario no encontrado');
+          return sendJson(res, 200, detail);
+        }
+        if (req.method === 'PATCH') {
+          const body = await parseJsonBody(req, maxBodyBytes);
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            throw new HttpError(400, 'Cuerpo JSON inválido');
+          }
+          const updated = store.adminUpdateUser(userId, body);
+          if (!updated) throw new HttpError(404, 'Usuario no encontrado');
+          return sendJson(res, 200, { user: updated });
+        }
+      }
+
+      const adminUnlinkMatch = pathname.match(/^\/api\/admin\/pets\/(\d+)\/vets\/([^/]+)$/);
+      if (req.method === 'DELETE' && adminUnlinkMatch) {
+        requireAdmin(req);
+        const petId = Number(adminUnlinkMatch[1]);
+        const vetId = decodeURIComponent(adminUnlinkMatch[2]);
+        const removed = store.unlinkVetFromPet(vetId, petId);
+        return sendJson(res, 200, { unlinked: removed, petId, vetId });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/admin/telemetry') {
+        requireAdmin(req);
+        const events = store.adminListTelemetry({
+          level: reqUrl.searchParams.get('level') || '',
+          source: reqUrl.searchParams.get('source') || '',
+        });
+        return sendJson(res, 200, { events });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/admin/export/ai-dataset') {
+        requireAdmin(req);
+        const type = reqUrl.searchParams.get('type') || 'all';
+        const format = reqUrl.searchParams.get('format') || 'jsonl';
+        const salt = crypto.randomBytes(16).toString('hex');
+
+        const records = [];
+        if (type === 'clinical' || type === 'all') {
+          records.push(...buildClinicalDataset(store.listAllPetsForDataset(), { salt }));
+        }
+        if (type === 'feedback' || type === 'all') {
+          records.push(...buildFeedbackDataset(store.adminListTickets({ limit: 5000 }), { salt }));
+        }
+
+        const isCsv = format === 'csv';
+        const body = isCsv ? serializeCsv(records) : serializeJsonl(records);
+        const ext = isCsv ? 'csv' : 'jsonl';
+        res.writeHead(200, {
+          'Content-Type': isCsv ? 'text/csv; charset=utf-8' : 'application/x-ndjson; charset=utf-8',
+          'Content-Disposition': `attachment; filename="fichapet_ai_${type}.${ext}"`,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
+        });
+        res.end(body);
+        return;
+      }
+
       return sendJson(res, 404, { error: 'Endpoint no encontrado' });
     } catch (err) {
       if (err instanceof HttpError) {
         return sendJson(res, err.status, { error: err.message });
+      }
+      try {
+        store.recordTelemetryEvent({
+          source: 'server',
+          level: 'fatal',
+          errorType: err?.name || 'Error',
+          message: String(err?.message || err || 'Error interno'),
+          route: pathname,
+        });
+      } catch {
+        // Evita fallar si SQLite está cerrado en teardown de prueba
       }
       console.error('[Ficha Pet Server Error]', err);
       return sendJson(res, 500, { error: 'Error interno del servidor' });

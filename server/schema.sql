@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS users (
     push_enabled INTEGER NOT NULL DEFAULT 1,
     advance_days INTEGER NOT NULL DEFAULT 14,
     is_suspended INTEGER NOT NULL DEFAULT 0,
+    token_version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
 );
 

@@ -76,6 +76,30 @@
   function logout() {
     sessionStorage.removeItem(TOKEN_KEY);
     sessionStorage.removeItem(EMAIL_KEY);
+    state = {
+      tab: 'overview',
+      tickets: [],
+      selectedTicketId: null,
+      users: [],
+      selectedUserId: null,
+      selectedUserDetail: null,
+    };
+    const pw = document.getElementById('login-password');
+    if (pw) pw.value = '';
+    const tDetail = document.getElementById('ticket-detail');
+    if (tDetail) {
+      clear(tDetail);
+      tDetail.appendChild(
+        el('p', { class: 'muted' }, 'Selecciona una solicitud para revisarla, responder al usuario o etiquetarla para producto/IA.')
+      );
+    }
+    const uDetail = document.getElementById('user-detail');
+    if (uDetail) {
+      clear(uDetail);
+      uDetail.appendChild(
+        el('p', { class: 'muted' }, 'Selecciona una cuenta para ver sus datos, mascotas vinculadas, editar su perfil o restablecer contraseña.')
+      );
+    }
     document.getElementById('app-view').classList.add('hidden');
     document.getElementById('login-view').classList.remove('hidden');
   }
@@ -197,7 +221,7 @@
     clear(pane);
     pane.className = 'card detail-pane stack';
 
-    pane.appendChild(el('h3', { style: 'margin:0' }, t.title));
+    pane.appendChild(el('h3', { class: 'm-0' }, t.title));
     pane.appendChild(
       el(
         'div',
@@ -308,7 +332,9 @@
           `${u.clinicName ? `Clínica: ${u.clinicName} · ` : ''}Mascotas propias: ${u.ownedPetsCount} · Pacientes vinculados: ${u.linkedPetsCount}`
         )
       );
-      item.addEventListener('click', () => loadUserDetail(u.id));
+      item.addEventListener('click', () =>
+        loadUserDetail(u.id).catch((err) => showToast(err.message, true))
+      );
       list.appendChild(item);
     }
   }
@@ -327,7 +353,7 @@
     pane.className = 'card detail-pane stack';
     const u = detail.user;
 
-    pane.appendChild(el('h3', { style: 'margin:0' }, `${u.name} · ${u.email}`));
+    pane.appendChild(el('h3', { class: 'm-0' }, `${u.name} · ${u.email}`));
     const form = el('form', { class: 'stack' });
     const nameIn = el('input', { type: 'text' });
     nameIn.value = u.name;
@@ -409,7 +435,7 @@
       }
     });
 
-    pane.appendChild(el('h4', { style: 'margin:8px 0 0' }, `Mascotas y vínculos (${detail.pets.length})`));
+    pane.appendChild(el('h4', { class: 'mt-8' }, `Mascotas y vínculos (${detail.pets.length})`));
     if (!detail.pets.length) {
       pane.appendChild(el('p', { class: 'muted' }, 'Sin mascotas asociadas.'));
     } else {
@@ -478,7 +504,7 @@
         )
       );
       if (ev.stackExcerpt) {
-        box.appendChild(el('pre', { class: 'code-box', style: 'margin-top:8px' }, ev.stackExcerpt));
+        box.appendChild(el('pre', { class: 'code-box mt-8' }, ev.stackExcerpt));
       }
       list.appendChild(box);
     }
@@ -561,13 +587,19 @@
   );
 
   for (const id of ['ticket-q', 'ticket-status', 'ticket-category', 'ticket-role']) {
-    document.getElementById(id).addEventListener('input', () => loadTickets());
+    document.getElementById(id).addEventListener('input', () =>
+      loadTickets().catch((err) => showToast(err.message, true))
+    );
   }
   for (const id of ['user-q', 'user-role']) {
-    document.getElementById(id).addEventListener('input', () => loadUsers());
+    document.getElementById(id).addEventListener('input', () =>
+      loadUsers().catch((err) => showToast(err.message, true))
+    );
   }
   for (const id of ['tel-level', 'tel-source']) {
-    document.getElementById(id).addEventListener('change', () => loadTelemetry());
+    document.getElementById(id).addEventListener('change', () =>
+      loadTelemetry().catch((err) => showToast(err.message, true))
+    );
   }
   for (const btn of document.querySelectorAll('[data-export-type]')) {
     btn.addEventListener('click', () =>

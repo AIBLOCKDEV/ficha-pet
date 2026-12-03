@@ -161,6 +161,17 @@ test('AI dataset builders strip all PII and serializeJsonl/serializeCsv prevent 
       createdAt: '2026-12-01T12:00:00Z',
       resolvedAt: '2026-12-02T09:00:00Z',
     },
+    {
+      id: 'tkt_iso',
+      userId: 'usr_owner_1',
+      userRole: 'owner',
+      category: 'bug',
+      title: 'Fallo desde 2026-12-01',
+      description: 'Ocurrió el 2026-12-01 con código FP-AB12CD34',
+      status: 'open',
+      adminReply: '',
+      tags: [],
+    },
   ];
 
   const clinicalRows = buildClinicalDataset(pets, { salt: 'salt_test' });
@@ -181,6 +192,8 @@ test('AI dataset builders strip all PII and serializeJsonl/serializeCsv prevent 
   assert.equal(feedbackJson.includes('laura@clinica.com'), false);
   assert.equal(feedbackJson.includes('9998877'), false);
   assert.equal(feedbackJson.includes('Nota interna confidencial'), false);
+  assert.ok(feedbackRows[1].description.includes('2026-12-01'), 'ISO date must stay intact');
+  assert.equal(feedbackRows[1].description.includes('FP-AB12CD34'), false, 'Share codes must be scrubbed');
 
   const jsonl = serializeJsonl(clinicalRows);
   assert.equal(JSON.parse(jsonl.trim()).species, 'dog');
@@ -323,19 +336,19 @@ test('Full support tickets, telemetry, user management, suspension, account scru
     const tempPass = resetRes.json.temporaryPassword;
     assert.ok(tempPass && tempPass.length >= 10);
 
-    // Old password rejected, temporary password accepted
+    // Old password & old JWT rejected after password reset
+    assert.equal((await reqJson(srv.baseUrl, 'GET', '/api/users/me', { token: vetToken })).status, 401);
     assert.equal(
       (await reqJson(srv.baseUrl, 'POST', '/api/auth/login', {
         body: { email: 'leo@vet.com', password: 'Password123' },
       })).status,
       401
     );
-    assert.equal(
-      (await reqJson(srv.baseUrl, 'POST', '/api/auth/login', {
-        body: { email: 'leo@vet.com', password: tempPass },
-      })).status,
-      200
-    );
+    const vetLoginAfterReset = await reqJson(srv.baseUrl, 'POST', '/api/auth/login', {
+      body: { email: 'leo@vet.com', password: tempPass },
+    });
+    assert.equal(vetLoginAfterReset.status, 200);
+    const freshVetToken = vetLoginAfterReset.json.token;
 
     // Suspending user blocks both Bearer routes and login with 403
     const suspRes = await reqJson(srv.baseUrl, 'PATCH', `/api/admin/users/${vetReg.json.user.id}`, {
@@ -343,7 +356,7 @@ test('Full support tickets, telemetry, user management, suspension, account scru
       body: { isSuspended: true, clinicName: 'Vet Centro II' },
     });
     assert.equal(suspRes.json.user.isSuspended, true);
-    assert.equal((await reqJson(srv.baseUrl, 'GET', '/api/users/me', { token: vetToken })).status, 403);
+    assert.equal((await reqJson(srv.baseUrl, 'GET', '/api/users/me', { token: freshVetToken })).status, 403);
     assert.equal(
       (await reqJson(srv.baseUrl, 'POST', '/api/auth/login', {
         body: { email: 'leo@vet.com', password: tempPass },
@@ -377,6 +390,13 @@ test('Full support tickets, telemetry, user management, suspension, account scru
     assert.ok((htmlRes.headers.get('content-security-policy') || '').includes("script-src 'self'"));
     assert.equal((await fetch(`${srv.baseUrl}/admin/app.js`)).status, 200);
     assert.equal((await fetch(`${srv.baseUrl}/admin/styles.css`)).status, 200);
+
+    // Ensure admin JS contains no inline style setters that violate style-src 'self'
+    const adminJs = await (await fetch(`${srv.baseUrl}/admin/app.js`)).text();
+    assert.equal(/\bstyle\s*:/.test(adminJs), false);
+
+    // Admin token must be rejected on regular user routes (401)
+    assert.equal((await reqJson(srv.baseUrl, 'GET', '/api/users/me', { token: adminToken })).status, 401);
   } finally {
     await srv.close();
   }

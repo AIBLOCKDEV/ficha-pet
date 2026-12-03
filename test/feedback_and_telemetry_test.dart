@@ -79,7 +79,7 @@ void main() {
 
     final telemetry = TelemetryService(apiService: api);
     final first = await telemetry.captureError(
-      error: 'Error para dr.juan@clinica.com Bearer myjwt.token.abc',
+      error: 'Error para dr.juan@clinica.com Bearer myjwt.token.abc password=MiClaveSecreta',
       stackTrace: StackTrace.current,
       route: 'DashboardScreen',
     );
@@ -88,11 +88,13 @@ void main() {
     final msg = sentPayloads.first['message'] as String;
     expect(msg.contains('dr.juan@clinica.com'), isFalse);
     expect(msg.contains('myjwt.token.abc'), isFalse);
-    expect(msg, contains('[REDACTED]'));
+    expect(msg.contains('MiClaveSecreta'), isFalse);
+    expect(msg.contains(r'$1'), isFalse);
+    expect(msg, contains('password=[REDACTED]'));
 
     // Duplicate same error is throttled
     final dup = await telemetry.captureError(
-      error: 'Error para dr.juan@clinica.com Bearer myjwt.token.abc',
+      error: 'Error para dr.juan@clinica.com Bearer myjwt.token.abc password=MiClaveSecreta',
       route: 'DashboardScreen',
     );
     expect(dup, isFalse);

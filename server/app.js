@@ -101,6 +101,14 @@ function createApp({
     res.end(JSON.stringify(payload));
   }
 
+  function safeDecodeParam(raw) {
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      throw new HttpError(400, 'Parámetro URL inválido');
+    }
+  }
+
   function requireAuth(req) {
     const authHeader = req.headers.authorization || '';
     if (!authHeader.startsWith('Bearer ')) {
@@ -114,6 +122,9 @@ function createApp({
     const user = store.findUserById(claims.sub);
     if (!user) {
       throw new HttpError(401, 'Usuario no válido');
+    }
+    if ((typeof claims.tv === 'number' ? claims.tv : 1) !== user.tokenVersion) {
+      throw new HttpError(401, 'Sesión expirada. Inicia sesión nuevamente.');
     }
     if (user.isSuspended) {
       throw new HttpError(403, 'Tu cuenta se encuentra suspendida. Contacta a soporte.');
@@ -141,6 +152,9 @@ function createApp({
   }
 
   function sendAdminAsset(res, filename, contentType) {
+    if (!adminCredentials || !adminCredentials.enabled) {
+      throw new HttpError(503, 'Consola de administración deshabilitada');
+    }
     const filePath = path.join(adminDir, filename);
     if (!fs.existsSync(filePath)) {
       return sendJson(res, 404, { error: 'Consola /admin no disponible' });
@@ -203,7 +217,10 @@ function createApp({
           role: body.role === 'vet' ? 'vet' : 'owner',
           clinicName: body.role === 'vet' ? String(body.clinicName || '').trim() : '',
         });
-        const token = signJwt({ sub: user.id, role: user.role }, jwtSecret);
+        const token = signJwt(
+          { sub: user.id, role: user.role, tv: user.tokenVersion },
+          jwtSecret
+        );
         return sendJson(res, 201, { token, user });
       }
 
@@ -224,7 +241,7 @@ function createApp({
         }
 
         const token = signJwt(
-          { sub: found.user.id, role: found.user.role },
+          { sub: found.user.id, role: found.user.role, tv: found.user.tokenVersion },
           jwtSecret
         );
         return sendJson(res, 200, { token, user: found.user });
@@ -548,7 +565,7 @@ function createApp({
         if (!body || typeof body !== 'object' || Array.isArray(body)) {
           throw new HttpError(400, 'Cuerpo JSON inválido');
         }
-        const updated = store.adminUpdateTicket(decodeURIComponent(adminTicketMatch[1]), body);
+        const updated = store.adminUpdateTicket(safeDecodeParam(adminTicketMatch[1]), body);
         if (!updated) {
           throw new HttpError(404, 'Ticket no encontrado');
         }
@@ -567,7 +584,7 @@ function createApp({
       const adminUserResetMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/reset-password$/);
       if (req.method === 'POST' && adminUserResetMatch) {
         requireAdmin(req);
-        const userId = decodeURIComponent(adminUserResetMatch[1]);
+        const userId = safeDecodeParam(adminUserResetMatch[1]);
         const found = store.findUserById(userId);
         if (!found) {
           throw new HttpError(404, 'Usuario no encontrado');
@@ -584,7 +601,7 @@ function createApp({
       const adminUserMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)$/);
       if (adminUserMatch) {
         requireAdmin(req);
-        const userId = decodeURIComponent(adminUserMatch[1]);
+        const userId = safeDecodeParam(adminUserMatch[1]);
         if (req.method === 'GET') {
           const detail = store.adminGetUserDetail(userId);
           if (!detail) throw new HttpError(404, 'Usuario no encontrado');
@@ -605,7 +622,7 @@ function createApp({
       if (req.method === 'DELETE' && adminUnlinkMatch) {
         requireAdmin(req);
         const petId = Number(adminUnlinkMatch[1]);
-        const vetId = decodeURIComponent(adminUnlinkMatch[2]);
+        const vetId = safeDecodeParam(adminUnlinkMatch[2]);
         const removed = store.unlinkVetFromPet(vetId, petId);
         return sendJson(res, 200, { unlinked: removed, petId, vetId });
       }
@@ -621,8 +638,16 @@ function createApp({
 
       if (req.method === 'GET' && pathname === '/api/admin/export/ai-dataset') {
         requireAdmin(req);
-        const type = reqUrl.searchParams.get('type') || 'all';
-        const format = reqUrl.searchParams.get('format') || 'jsonl';
+        const rawType = reqUrl.searchParams.get('type') || 'all';
+        const rawFormat = reqUrl.searchParams.get('format') || 'jsonl';
+        if (!['all', 'clinical', 'feedback'].includes(rawType)) {
+          throw new HttpError(400, 'Tipo de dataset no válido (all, clinical, feedback)');
+        }
+        if (!['jsonl', 'csv'].includes(rawFormat)) {
+          throw new HttpError(400, 'Formato no válido (jsonl, csv)');
+        }
+        const type = rawType;
+        const format = rawFormat;
         const salt = crypto.randomBytes(16).toString('hex');
 
         const records = [];

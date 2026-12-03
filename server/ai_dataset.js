@@ -12,11 +12,14 @@ function anonId(prefix, rawId, salt) {
 function scrubFreeText(raw) {
   let text = String(raw || '').trim();
   if (!text) return '';
-  // Quita prefijo [Vet: Nombre · Clínica] antes de entrenar modelos
+  // Quita prefijo [Vet: Nombre · Clínica] y códigos de ficha FP-XXXXXXXX
   text = text.replace(/\[Vet:[^\]]*\]\s*/gi, '');
-  // Sustituye correos y números largos tipo teléfono/documento
+  text = text.replace(/\bFP-[A-Z0-9]{6,10}\b/gi, '[CODE]');
+  // Sustituye correos y números largos tipo teléfono/documento sin romper fechas YYYY-MM-DD
   text = text.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[EMAIL]');
-  text = text.replace(/(\+?\d[\d\s\-()]{6,}\d)/g, '[PHONE]');
+  text = text.replace(/(\+?\d[\d\s\-()]{6,}\d)/g, (match) =>
+    /^\d{4}-\d{2}-\d{2}$/.test(match.trim()) ? match : '[PHONE]'
+  );
   return text.replace(/\s{2,}/g, ' ').trim();
 }
 
@@ -71,9 +74,9 @@ function buildClinicalDataset(pets, { salt = crypto.randomBytes(16).toString('he
     rows.push({
       dataset: 'clinical_anonymized_v1',
       patient_anon_id: anonId('pat', pet.id, salt),
-      species: String(pet.type || '').toLowerCase() || 'unknown',
+      species: scrubFreeText(pet.type).toLowerCase() || 'unknown',
       breed: scrubFreeText(pet.breed) || 'unknown',
-      gender: String(pet.gender || '').toLowerCase() || 'unknown',
+      gender: scrubFreeText(pet.gender).toLowerCase() || 'unknown',
       age_bucket: ageBucketFromBirthday(pet.birthday),
       weight_bucket: weightBucket(pet.weight),
       vaccine_type: scrubFreeText(pet.vaccineType),

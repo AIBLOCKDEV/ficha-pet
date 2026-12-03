@@ -31,6 +31,7 @@ function openDatabase(dbPath) {
   const ddl = fs.readFileSync(schemaPath, 'utf8');
   db.exec(ddl);
   ensureColumn(db, 'users', 'is_suspended', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'users', 'token_version', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'pets', 'prescriptions_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'pets', 'clinical_locks_json', "TEXT NOT NULL DEFAULT '{}'");
   ensureColumn(db, 'vet_patients', 'is_pinned', 'INTEGER NOT NULL DEFAULT 0');
@@ -138,6 +139,7 @@ function mapUserRow(row) {
     pushEnabled: Number(row.push_enabled) === 1,
     advanceDays: Number(row.advance_days) || 14,
     isSuspended: Number(row.is_suspended) === 1,
+    tokenVersion: Number(row.token_version) || 1,
     createdAt: row.created_at,
   };
 }
@@ -280,18 +282,25 @@ class DbStore {
 
   deleteUserCascade(userId) {
     const uid = String(userId);
-    // Anonimiza los tickets creados por el usuario antes de eliminar su cuenta
-    this.db
-      .prepare(
-        `UPDATE support_tickets
-         SET user_id = NULL, user_name = '', user_email = '', clinic_name = ''
-         WHERE user_id = ?`
-      )
-      .run(uid);
-    const res = this.db
-      .prepare('DELETE FROM users WHERE id = ?')
-      .run(uid);
-    return res.changes > 0;
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      // Anonimiza los tickets creados por el usuario antes de eliminar su cuenta
+      this.db
+        .prepare(
+          `UPDATE support_tickets
+           SET user_id = NULL, user_name = '', user_email = '', clinic_name = ''
+           WHERE user_id = ?`
+        )
+        .run(uid);
+      const res = this.db
+        .prepare('DELETE FROM users WHERE id = ?')
+        .run(uid);
+      this.db.exec('COMMIT;');
+      return res.changes > 0;
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
+    }
   }
 
   _hydratePetRow(row, viewerUserId = '') {
@@ -974,7 +983,7 @@ class DbStore {
       params.push(like, like, like, like);
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 1000);
+    const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 5000);
     const rows = this.db
       .prepare(`SELECT * FROM support_tickets ${where} ORDER BY created_at DESC LIMIT ?`)
       .all(...params, safeLimit);
@@ -1135,7 +1144,7 @@ class DbStore {
       params.push(like, like, like, like);
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 1000);
+    const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 5000);
     const rows = this.db
       .prepare(
         `SELECT u.*,
@@ -1195,12 +1204,20 @@ class DbStore {
         nextSuspended ? 1 : 0,
         String(userId)
       );
+    // Si deja de ser veterinario, limpia sus vínculos vet_patients
+    if (current.role === 'vet' && nextRole === 'owner') {
+      this.db
+        .prepare('DELETE FROM vet_patients WHERE vet_id = ?')
+        .run(String(userId));
+    }
     return this.findUserById(userId);
   }
 
   adminUpdateUserPasswordHash(userId, passwordHash) {
     const res = this.db
-      .prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+      .prepare(
+        'UPDATE users SET password_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?'
+      )
       .run(String(passwordHash), String(userId));
     return res.changes > 0;
   }

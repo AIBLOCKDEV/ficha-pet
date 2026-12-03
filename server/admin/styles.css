@@ -314,6 +314,14 @@ textarea {
   overflow-x: auto;
 }
 
+.m-0 {
+  margin: 0;
+}
+
+.mt-8 {
+  margin: 8px 0 0;
+}
+
 @media (max-width: 900px) {
   .filters-bar,
   .split-layout {

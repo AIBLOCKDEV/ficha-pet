@@ -295,6 +295,12 @@ class PetProvider with ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  bool _isAccountSuspendedError(ApiResult<dynamic> res) {
+    if (res.error != ApiErrorKind.forbidden) return false;
+    final msg = (res.message ?? '').toLowerCase();
+    return msg.contains('suspendid') || !_isActiveUserVet;
+  }
+
   /// Evita sincronizaciones concurrentes (poll de 20s + pull-to-refresh +
   /// loadPets) que competirían sobre dirtyPetIds.
   Future<void> _runDeltaSyncInternal() {
@@ -343,6 +349,11 @@ class PetProvider with ChangeNotifier {
         return;
       } else if (res.error == ApiErrorKind.forbidden ||
           res.error == ApiErrorKind.conflict) {
+        if (_isAccountSuspendedError(res)) {
+          // Cuenta suspendida: conservar fichas locales y cambios pendientes
+          if (syncChanged) await _storageService.saveSyncState(uid, _syncState);
+          return;
+        }
         // Acceso revocado para veterinario o mascota tombstoned
         _pets.removeWhere((p) => p.id == id);
         _syncState.dirtyPetIds.remove(id);
@@ -882,7 +893,8 @@ class PetProvider with ChangeNotifier {
         }
       } else if (res.error == ApiErrorKind.unauthorized) {
         _onUnauthorized?.call();
-      } else if (res.error == ApiErrorKind.forbidden) {
+      } else if (res.error == ApiErrorKind.forbidden &&
+          !_isAccountSuspendedError(res)) {
         _pets.removeWhere((p) => p.id == petId);
         await _storageService.savePets(uid, _pets);
         notifyListeners();
@@ -1162,7 +1174,8 @@ class PetProvider with ChangeNotifier {
         await _storageService.saveSyncState(uid, _syncState);
       } else if (res.error == ApiErrorKind.unauthorized) {
         _onUnauthorized?.call();
-      } else if (res.error == ApiErrorKind.forbidden) {
+      } else if (res.error == ApiErrorKind.forbidden &&
+          !_isAccountSuspendedError(res)) {
         _pets.removeWhere((p) => p.id == petToSync.id);
         _syncState.dirtyPetIds.remove(petToSync.id);
         await _storageService.savePets(uid, _pets);

@@ -24,10 +24,12 @@ class TelemetryService {
       RegExp(r'[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}', caseSensitive: false),
       '[REDACTED]',
     );
-    out = out.replaceAll(
-      RegExp(r'(password|contraseñ?a|token|secret)\s*[:=]\s*\S+',
-          caseSensitive: false),
-      r'$1=[REDACTED]',
+    out = out.replaceAllMapped(
+      RegExp(
+        r'("?(?:password|contraseñ?a|token|secret)"?\s*[:=]\s*)"?[^"\s,}]+',
+        caseSensitive: false,
+      ),
+      (m) => '${m.group(1)}[REDACTED]',
     );
     return out;
   }
@@ -61,6 +63,7 @@ class TelemetryService {
             )
           : '';
 
+      _sentSignatures.add(sig);
       final res = await _apiService.sendTelemetryEventRemote(
         level: level,
         errorType: typeName,
@@ -71,11 +74,7 @@ class TelemetryService {
         appVersion: appVersion,
         platform: currentPlatformName(),
       );
-      if (res.isOk) {
-        _sentSignatures.add(sig);
-        return true;
-      }
-      return false;
+      return res.isOk;
     } catch (_) {
       return false;
     }

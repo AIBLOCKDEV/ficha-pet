@@ -660,4 +660,37 @@ void main() {
     await provider.setActiveUser(null);
     provider.dispose();
   });
+
+  test('Suspended owner 403 does not delete local pets or clear dirtyPetIds during sync', () async {
+    SharedPreferences.setMockInitialValues({});
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    await session.saveToken('tok_owner');
+
+    final client = MockClient((req) async {
+      return http.Response(
+        json.encode({'error': 'Tu cuenta se encuentra suspendida. Contacta a soporte.'}),
+        403,
+      );
+    });
+    final api = ApiService(client: client, sessionStorage: session);
+    final media = MediaStorageService(baseDirProvider: () async => tempDir);
+    final storage = StorageService(baseDirProvider: () async => tempDir, mediaStorage: media);
+    final provider = PetProvider(storageService: storage, mediaStorage: media, apiService: api);
+
+    await provider.setActiveUser(AppUser(
+      id: 'usr_susp',
+      name: 'Ana',
+      email: 'ana@test.com',
+      role: 'owner',
+      createdAt: DateTime.now().toIso8601String(),
+    ));
+    await provider.addPet(_makePet(name: 'NoBorrar'));
+    expect(provider.pets.map((p) => p.name), ['NoBorrar']);
+    expect(provider.pendingSyncCount, 1);
+
+    await provider.syncNow();
+    expect(provider.pets.map((p) => p.name), ['NoBorrar']);
+    expect(provider.pendingSyncCount, 1);
+    provider.dispose();
+  });
 }

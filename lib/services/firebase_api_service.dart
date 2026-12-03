@@ -1,7 +1,10 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:google_sign_in/google_sign_in.dart';
+import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 
+import 'package:ficha_pet/firebase_options.dart';
 import 'package:ficha_pet/models/pet.dart';
 import 'package:ficha_pet/models/support_ticket.dart';
 import 'package:ficha_pet/models/user.dart';
@@ -15,6 +18,7 @@ class _AccountSuspendedException implements Exception {
 class FirebaseApiService extends ApiService {
   final FirebaseAuth _auth;
   final FirebaseFirestore _firestore;
+  bool _googleInitialized = false;
 
   FirebaseApiService({
     FirebaseAuth? auth,
@@ -28,6 +32,9 @@ class FirebaseApiService extends ApiService {
 
   @override
   bool get supportsPasswordReset => true;
+
+  @override
+  bool get supportsSocialAuth => true;
 
   String? get _uid => _auth.currentUser?.uid;
 
@@ -92,8 +99,263 @@ class FirebaseApiService extends ApiService {
 
   @override
   Future<void> logoutRemote() async {
+    if (!kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS ||
+            defaultTargetPlatform == TargetPlatform.macOS)) {
+      try {
+        await _ensureGoogleInitialized();
+        await GoogleSignIn.instance.signOut();
+      } catch (_) {}
+    }
     await _auth.signOut();
     await setToken(null);
+  }
+
+  Future<void> _ensureGoogleInitialized() async {
+    if (kIsWeb || _googleInitialized) return;
+    final isAppleMobile = defaultTargetPlatform == TargetPlatform.iOS ||
+        defaultTargetPlatform == TargetPlatform.macOS;
+    await GoogleSignIn.instance.initialize(
+      clientId: isAppleMobile ? DefaultFirebaseOptions.iosGoogleClientId : null,
+      serverClientId: DefaultFirebaseOptions.googleServerClientId,
+    );
+    _googleInitialized = true;
+  }
+
+  Future<ApiResult<SocialAuthOutcome>> _resolvePostSocialSignIn({
+    required User user,
+    required String provider,
+    String fallbackDisplayName = '',
+  }) async {
+    final tombstoneSnap =
+        await _firestore.collection('account_tombstones').doc(user.uid).get();
+    if (tombstoneSnap.exists) {
+      await logoutRemote();
+      return const ApiResult.fail(
+        ApiErrorKind.forbidden,
+        'Esta cuenta fue eliminada permanentemente. Registra una cuenta nueva.',
+      );
+    }
+
+    final docSnap = await _userRef(user.uid).get();
+    final data = docSnap.data();
+    if (docSnap.exists && data != null) {
+      if (data['isSuspended'] == true) {
+        await logoutRemote();
+        return const ApiResult.fail(
+          ApiErrorKind.accountSuspended,
+          'Cuenta suspendida por administración',
+        );
+      }
+      await setToken(user.uid);
+      return ApiResult.ok(
+        SocialAuthOutcome(
+          authenticated: AuthPayload(
+            token: user.uid,
+            user: AppUser.fromJson({...data, 'id': user.uid}),
+          ),
+        ),
+      );
+    }
+
+    final resolvedName = fallbackDisplayName.trim().isNotEmpty
+        ? fallbackDisplayName.trim()
+        : (user.displayName ?? '').trim();
+    return ApiResult.ok(
+      SocialAuthOutcome(
+        pendingProfile: SocialPendingProfile(
+          uid: user.uid,
+          email: (user.email ?? '').trim().toLowerCase(),
+          displayName: resolvedName,
+          provider: provider,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Future<ApiResult<SocialAuthOutcome>> signInWithGoogleRemote() async {
+    try {
+      final UserCredential cred;
+      if (kIsWeb) {
+        cred = await _auth.signInWithPopup(GoogleAuthProvider());
+      } else {
+        await _ensureGoogleInitialized();
+        final account = await GoogleSignIn.instance.authenticate();
+        final googleAuth = account.authentication;
+        if (googleAuth.idToken == null || googleAuth.idToken!.isEmpty) {
+          return const ApiResult.fail(
+            ApiErrorKind.unauthorized,
+            'No se recibió el token de Google',
+          );
+        }
+        final credential = GoogleAuthProvider.credential(
+          idToken: googleAuth.idToken,
+        );
+        cred = await _auth.signInWithCredential(credential);
+      }
+
+      final user = cred.user;
+      if (user == null) {
+        return const ApiResult.fail(
+          ApiErrorKind.unauthorized,
+          'No se pudo iniciar sesión con Google',
+        );
+      }
+      return await _resolvePostSocialSignIn(
+        user: user,
+        provider: 'google',
+      );
+    } on GoogleSignInException catch (e) {
+      if (e.code == GoogleSignInExceptionCode.canceled) {
+        return const ApiResult.fail(
+          ApiErrorKind.validationError,
+          'Inicio con Google cancelado',
+        );
+      }
+      debugPrint('Google Sign-In error (${e.code}): ${e.description}');
+      return const ApiResult.fail(
+        ApiErrorKind.unauthorized,
+        'No se pudo iniciar sesión con Google',
+      );
+    } catch (e) {
+      return _failFirebase<SocialAuthOutcome>(e);
+    }
+  }
+
+  @override
+  Future<ApiResult<SocialAuthOutcome>> signInWithAppleRemote() async {
+    try {
+      final rawNonce = FirestoreMapper.generateRawNonce();
+      final hashedNonce = FirestoreMapper.sha256Hex(rawNonce);
+
+      final appleCred = await SignInWithApple.getAppleIDCredential(
+        scopes: [
+          AppleIDAuthorizationScopes.email,
+          AppleIDAuthorizationScopes.fullName,
+        ],
+        nonce: hashedNonce,
+      );
+
+      final idToken = appleCred.identityToken;
+      if (idToken == null || idToken.isEmpty) {
+        return const ApiResult.fail(
+          ApiErrorKind.unauthorized,
+          'Apple no devolvió un token válido',
+        );
+      }
+
+      final credential = OAuthProvider('apple.com').credential(
+        idToken: idToken,
+        rawNonce: rawNonce,
+        accessToken: appleCred.authorizationCode,
+      );
+      final cred = await _auth.signInWithCredential(credential);
+      final user = cred.user;
+      if (user == null) {
+        return const ApiResult.fail(
+          ApiErrorKind.unauthorized,
+          'No se pudo iniciar sesión con Apple',
+        );
+      }
+
+      final fullName = [
+        appleCred.givenName ?? '',
+        appleCred.familyName ?? '',
+      ].where((s) => s.trim().isNotEmpty).join(' ').trim();
+      if (fullName.isNotEmpty && (user.displayName ?? '').trim().isEmpty) {
+        try {
+          await user.updateDisplayName(fullName);
+        } catch (_) {}
+      }
+
+      return await _resolvePostSocialSignIn(
+        user: user,
+        provider: 'apple',
+        fallbackDisplayName: fullName,
+      );
+    } on SignInWithAppleAuthorizationException catch (e) {
+      if (e.code == AuthorizationErrorCode.canceled) {
+        return const ApiResult.fail(
+          ApiErrorKind.validationError,
+          'Inicio con Apple cancelado',
+        );
+      }
+      debugPrint('Apple Sign-In error (${e.code}): ${e.message}');
+      return const ApiResult.fail(
+        ApiErrorKind.unauthorized,
+        'No se pudo iniciar sesión con Apple',
+      );
+    } catch (e) {
+      return _failFirebase<SocialAuthOutcome>(e);
+    }
+  }
+
+  @override
+  Future<ApiResult<AuthPayload>> completeSocialProfileRemote({
+    required String name,
+    required String role,
+    String phone = '',
+    String clinicName = '',
+  }) async {
+    final user = _auth.currentUser;
+    if (user == null) {
+      return const ApiResult.fail(
+        ApiErrorKind.unauthorized,
+        'Tu sesión expiró. Vuelve a intentarlo.',
+      );
+    }
+    try {
+      final rawName = name.trim();
+      final cleanName = rawName.length > 120 ? rawName.substring(0, 120) : rawName;
+      if (cleanName.length < 2) {
+        return const ApiResult.fail(
+          ApiErrorKind.validationError,
+          'Ingresa tu nombre completo',
+        );
+      }
+      final cleanRole = role == 'vet' ? 'vet' : 'owner';
+      final rawClinic = cleanRole == 'vet' ? clinicName.trim() : '';
+      final cleanClinic =
+          rawClinic.length > 120 ? rawClinic.substring(0, 120) : rawClinic;
+      final rawPhone = phone.trim();
+      final cleanPhone =
+          rawPhone.length > 40 ? rawPhone.substring(0, 40) : rawPhone;
+      final cleanEmail = (user.email ?? '').trim().toLowerCase();
+      final nowIso = _nowIso();
+      final userDoc = <String, dynamic>{
+        'id': user.uid,
+        'name': cleanName,
+        'email': cleanEmail.length > 200
+            ? cleanEmail.substring(0, 200)
+            : cleanEmail,
+        'phone': cleanPhone,
+        'role': cleanRole,
+        'clinicName': cleanClinic,
+        'avatarBase64': '',
+        'themeSeedIndex': 0,
+        'themeMode': 'light',
+        'pushEnabled': true,
+        'advanceDays': 14,
+        'isSuspended': false,
+        'createdAt': nowIso,
+        'updatedAt': nowIso,
+      };
+      await _userRef(user.uid).set(userDoc);
+      try {
+        await user.updateDisplayName(cleanName);
+      } catch (_) {}
+      await setToken(user.uid);
+      return ApiResult.ok(
+        AuthPayload(
+          token: user.uid,
+          user: AppUser.fromJson(userDoc),
+        ),
+      );
+    } catch (e) {
+      return _failFirebase<AuthPayload>(e);
+    }
   }
 
   @override

@@ -52,6 +52,33 @@ class AuthPayload {
   const AuthPayload({required this.token, required this.user});
 }
 
+class SocialPendingProfile {
+  final String uid;
+  final String email;
+  final String displayName;
+  final String provider; // 'google' | 'apple'
+
+  const SocialPendingProfile({
+    required this.uid,
+    required this.email,
+    required this.displayName,
+    required this.provider,
+  });
+}
+
+class SocialAuthOutcome {
+  final AuthPayload? authenticated;
+  final SocialPendingProfile? pendingProfile;
+
+  const SocialAuthOutcome({
+    this.authenticated,
+    this.pendingProfile,
+  });
+
+  bool get needsOnboarding =>
+      authenticated == null && pendingProfile != null;
+}
+
 class DeltaSyncPayload {
   final List<Pet> pets;
   final List<int> deletedIds;
@@ -82,6 +109,7 @@ class ApiService {
 
   bool get isFirebaseBackend => false;
   bool get supportsPasswordReset => false;
+  bool get supportsSocialAuth => false;
 
   Future<void> logoutRemote() async {}
 
@@ -94,6 +122,32 @@ class ApiService {
 
   Future<ApiResult<AppUser?>> restoreSessionUserRemote() async {
     return const ApiResult.ok(null);
+  }
+
+  Future<ApiResult<SocialAuthOutcome>> signInWithGoogleRemote() async {
+    return const ApiResult.fail(
+      ApiErrorKind.validationError,
+      'Inicio con Google solo disponible en Firebase',
+    );
+  }
+
+  Future<ApiResult<SocialAuthOutcome>> signInWithAppleRemote() async {
+    return const ApiResult.fail(
+      ApiErrorKind.validationError,
+      'Inicio con Apple solo disponible en Firebase',
+    );
+  }
+
+  Future<ApiResult<AuthPayload>> completeSocialProfileRemote({
+    required String name,
+    required String role,
+    String phone = '',
+    String clinicName = '',
+  }) async {
+    return const ApiResult.fail(
+      ApiErrorKind.validationError,
+      'Registro social solo disponible en Firebase',
+    );
   }
 
   Future<String> getBaseUrl() async {

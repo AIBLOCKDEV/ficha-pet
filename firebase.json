@@ -1,7 +1,15 @@
 {
   "auth": {
     "providers": {
-      "emailPassword": true
+      "emailPassword": true,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "Ficha Pet",
+        "supportEmail": "rennyfurneri@gmail.com",
+        "authorizedRedirectUris": [
+          "https://ficha-pet-app.firebaseapp.com/__/auth/handler",
+          "http://localhost"
+        ]
+      }
     }
   },
   "firestore": {

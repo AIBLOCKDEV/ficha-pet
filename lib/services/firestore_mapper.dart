@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:image/image.dart' as img;
 import 'package:ficha_pet/models/pet.dart';
 import 'package:ficha_pet/services/api_service.dart';
@@ -25,6 +27,22 @@ class MappedFirebaseError {
 class FirestoreMapper {
   static const int maxInlineImageBytes = 150 * 1024;
   static const int maxExamBinaryBytes = 450 * 1024;
+  static const String _nonceCharset =
+      '0123456789ABCDEFGHIJKLMNOPQRSTUVXYZabcdefghijklmnopqrstuvwxyz-._';
+  static final Random _secureRandom = Random.secure();
+
+  static String generateRawNonce([int length = 32]) {
+    final buffer = StringBuffer();
+    for (var i = 0; i < length; i++) {
+      buffer.write(_nonceCharset[_secureRandom.nextInt(_nonceCharset.length)]);
+    }
+    return buffer.toString();
+  }
+
+  static String sha256Hex(String input) {
+    final bytes = utf8.encode(input);
+    return crypto.sha256.convert(bytes).toString();
+  }
 
   static String sanitizeDocId(String rawId) {
     final cleaned = rawId.trim().replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
@@ -489,6 +507,11 @@ class FirestoreMapper {
         return const MappedFirebaseError(
           ApiErrorKind.conflict,
           'Ya existe una cuenta registrada con ese correo electrónico',
+        );
+      case 'account-exists-with-different-credential':
+        return const MappedFirebaseError(
+          ApiErrorKind.conflict,
+          'Ya existe una cuenta con ese correo usando otro método de acceso. Inicia sesión con ese método.',
         );
       case 'invalid-email':
         return const MappedFirebaseError(

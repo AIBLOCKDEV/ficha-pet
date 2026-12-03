@@ -44,6 +44,12 @@ class DefaultFirebaseOptions {
     storageBucket: 'ficha-pet-app.firebasestorage.app',
   );
 
+  static const String iosGoogleClientId =
+      '489897081200-uq9lqvnfluofahi6g0has5lo4g4lnvh9.apps.googleusercontent.com';
+
+  static const String googleServerClientId =
+      '489897081200-7t4a4qbipch8vdl6g3ne9pot2ce7p1h2.apps.googleusercontent.com';
+
   static const FirebaseOptions ios = FirebaseOptions(
     apiKey: 'AIzaSyBkDDdQ8UXGcqfjV3iMHbP-jS0Q-JjtXYY',
     appId: '1:489897081200:ios:07e90b9263cc72c72d77b5',
@@ -51,5 +57,6 @@ class DefaultFirebaseOptions {
     projectId: 'ficha-pet-app',
     storageBucket: 'ficha-pet-app.firebasestorage.app',
     iosBundleId: 'com.fichapet.app',
+    iosClientId: iosGoogleClientId,
   );
 }

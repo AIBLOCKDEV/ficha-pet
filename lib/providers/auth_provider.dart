@@ -16,6 +16,7 @@ class AuthProvider with ChangeNotifier {
   final SecureSessionStorage _sessionStorage;
 
   AppUser? _currentUser;
+  SocialPendingProfile? _pendingSocialProfile;
   bool _isInitialized = false;
   bool _isBusy = false;
   bool _isServerConnected = false;
@@ -42,6 +43,7 @@ class AuthProvider with ChangeNotifier {
         _sessionStorage = sessionStorage;
 
   AppUser? get currentUser => _currentUser;
+  SocialPendingProfile? get pendingSocialProfile => _pendingSocialProfile;
   ApiService get apiService => _apiService;
   bool get isAuthenticated => _currentUser != null;
   bool get isInitialized => _isInitialized;
@@ -49,6 +51,7 @@ class AuthProvider with ChangeNotifier {
   bool get isServerConnected => _isServerConnected;
   bool get needsReauth => _needsReauth;
   bool get isFirebaseBackend => _apiService.isFirebaseBackend;
+  bool get supportsSocialAuth => _apiService.supportsSocialAuth;
 
   void setOnAccountDeleted(Future<void> Function(String userId)? callback) {
     _onAccountDeleted = callback;
@@ -433,12 +436,17 @@ class AuthProvider with ChangeNotifier {
     _isServerConnected = true;
     _needsReauth = false;
     users.removeWhere(
-      (u) => u.id == user.id || u.email.toLowerCase() == user.email.toLowerCase(),
+      (u) =>
+          u.id == user.id ||
+          (user.email.isNotEmpty &&
+              u.email.toLowerCase() == user.email.toLowerCase()),
     );
     users.add(user);
     await _saveAllUsers(prefs, users);
     await _sessionStorage.saveActiveUserId(user.id);
-    await _sessionStorage.saveOfflineVerifier(user.id, password);
+    if (password.isNotEmpty) {
+      await _sessionStorage.saveOfflineVerifier(user.id, password);
+    }
     _currentUser = user;
     return user;
   }
@@ -543,7 +551,86 @@ class AuthProvider with ChangeNotifier {
     }
   }
 
+  Future<SocialPendingProfile?> signInWithGoogle() =>
+      _runSocialSignIn(_apiService.signInWithGoogleRemote);
+
+  Future<SocialPendingProfile?> signInWithApple() =>
+      _runSocialSignIn(_apiService.signInWithAppleRemote);
+
+  Future<SocialPendingProfile?> _runSocialSignIn(
+    Future<ApiResult<SocialAuthOutcome>> Function() remoteCall,
+  ) async {
+    _isBusy = true;
+    notifyListeners();
+    try {
+      final res = await remoteCall();
+      if (!res.isOk || res.data == null) {
+        throw StateError(res.message ?? 'No se pudo iniciar sesión');
+      }
+      final outcome = res.data!;
+      if (outcome.authenticated != null) {
+        final prefs = await SharedPreferences.getInstance();
+        final users = await _loadAllUsers(prefs);
+        await _persistAuthenticatedUser(
+          prefs,
+          users,
+          outcome.authenticated!.user,
+          '',
+        );
+        _pendingSocialProfile = null;
+        return null;
+      }
+      _pendingSocialProfile = outcome.pendingProfile;
+      return _pendingSocialProfile;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<AppUser> completeSocialRegistration({
+    required String name,
+    required String role,
+    String phone = '',
+    String clinicName = '',
+  }) async {
+    final cleanName = name.trim();
+    if (cleanName.length < 2) {
+      throw StateError('Ingresa tu nombre completo');
+    }
+    _isBusy = true;
+    notifyListeners();
+    try {
+      final res = await _apiService.completeSocialProfileRemote(
+        name: cleanName,
+        role: role == 'vet' ? 'vet' : 'owner',
+        phone: phone.trim(),
+        clinicName: role == 'vet' ? clinicName.trim() : '',
+      );
+      if (!res.isOk || res.data == null) {
+        throw StateError(res.message ?? 'No se pudo completar el registro');
+      }
+      final prefs = await SharedPreferences.getInstance();
+      final users = await _loadAllUsers(prefs);
+      await _persistAuthenticatedUser(prefs, users, res.data!.user, '');
+      _pendingSocialProfile = null;
+      return res.data!.user;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> cancelSocialRegistration() async {
+    _pendingSocialProfile = null;
+    try {
+      await _apiService.logoutRemote();
+    } catch (_) {}
+    notifyListeners();
+  }
+
   Future<void> logout() async {
+    _pendingSocialProfile = null;
     try {
       await _apiService.logoutRemote();
     } catch (_) {}

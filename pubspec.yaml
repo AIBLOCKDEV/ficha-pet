@@ -4,7 +4,7 @@ description: >-
   carnet de vacunación, escáner QR veterinario, exportación PDF offline y
   recordatorios locales de salud.
 publish_to: 'none'
-version: 2.4.0+5
+version: 2.5.0+6
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
@@ -52,6 +52,8 @@ dependencies:
   firebase_core: ^5.2.0
   firebase_auth: ^7.1.0
   cloud_firestore: ^7.2.0
+  google_sign_in: ^7.2.0
+  sign_in_with_apple: ^8.2.0
 
 dev_dependencies:
   flutter_test:

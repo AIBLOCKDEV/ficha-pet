@@ -1,14 +1,21 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:ficha_pet/providers/auth_provider.dart';
 import 'package:ficha_pet/screens/legal_privacy_screen.dart';
+import 'package:ficha_pet/services/api_service.dart';
 import 'package:ficha_pet/utils/app_config.dart';
 import 'package:ficha_pet/widgets/server_config_dialog.dart';
 
 class AuthScreen extends StatefulWidget {
   final bool? showDevControls;
+  final TargetPlatform? platformOverride;
 
-  const AuthScreen({super.key, this.showDevControls});
+  const AuthScreen({
+    super.key,
+    this.showDevControls,
+    this.platformOverride,
+  });
 
   @override
   State<AuthScreen> createState() => _AuthScreenState();
@@ -141,6 +148,109 @@ class _AuthScreenState extends State<AuthScreen> {
         ),
       );
     }
+  }
+
+  Future<void> _handleSocialSignIn(
+    AuthProvider auth,
+    Future<SocialPendingProfile?> Function() action,
+  ) async {
+    try {
+      final pending = await action();
+      if (!mounted || pending == null) return;
+      final completed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _SocialOnboardingDialog(
+          pending: pending,
+          initialRole: _selectedRole,
+          onSubmit: ({
+            required String name,
+            required String role,
+            required String phone,
+            required String clinicName,
+          }) async {
+            await auth.completeSocialRegistration(
+              name: name,
+              role: role,
+              phone: phone,
+              clinicName: clinicName,
+            );
+          },
+        ),
+      );
+      if (completed != true) {
+        await auth.cancelSocialRegistration();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e.toString().replaceFirst('Bad state: ', '');
+      if (msg.toLowerCase().contains('cancelado')) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(msg),
+        ),
+      );
+    }
+  }
+
+  Widget _buildSocialSection(ColorScheme scheme, AuthProvider auth) {
+    final platform = widget.platformOverride ?? defaultTargetPlatform;
+    final showApple = !kIsWeb && platform == TargetPlatform.iOS;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            Expanded(child: Divider(color: scheme.outlineVariant)),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Text(
+                'o continúa con',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: scheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            Expanded(child: Divider(color: scheme.outlineVariant)),
+          ],
+        ),
+        const SizedBox(height: 14),
+        if (showApple) ...[
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: scheme.brightness == Brightness.dark
+                  ? Colors.white
+                  : Colors.black,
+              foregroundColor: scheme.brightness == Brightness.dark
+                  ? Colors.black
+                  : Colors.white,
+              minimumSize: const Size.fromHeight(48),
+            ),
+            onPressed: auth.isBusy
+                ? null
+                : () => _handleSocialSignIn(auth, auth.signInWithApple),
+            icon: const Icon(Icons.apple, size: 22),
+            label: const Text('Continuar con Apple'),
+          ),
+          const SizedBox(height: 10),
+        ],
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size.fromHeight(48),
+          ),
+          onPressed: auth.isBusy
+              ? null
+              : () => _handleSocialSignIn(auth, auth.signInWithGoogle),
+          icon: const Icon(Icons.g_mobiledata_rounded, size: 26),
+          label: const Text('Continuar con Google'),
+        ),
+      ],
+    );
   }
 
   @override
@@ -395,6 +505,8 @@ class _AuthScreenState extends State<AuthScreen> {
                                   child: const Text('¿Olvidaste tu contraseña?'),
                                 ),
                               ],
+                              if (auth.supportsSocialAuth)
+                                _buildSocialSection(scheme, auth),
                               if (widget.showDevControls ?? AppConfig.devMode) ...[
                                 const SizedBox(height: 12),
                                 FilledButton.tonalIcon(
@@ -484,6 +596,188 @@ class _AuthScreenState extends State<AuthScreen> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _SocialOnboardingDialog extends StatefulWidget {
+  final SocialPendingProfile pending;
+  final String initialRole;
+  final Future<void> Function({
+    required String name,
+    required String role,
+    required String phone,
+    required String clinicName,
+  }) onSubmit;
+
+  const _SocialOnboardingDialog({
+    required this.pending,
+    required this.initialRole,
+    required this.onSubmit,
+  });
+
+  @override
+  State<_SocialOnboardingDialog> createState() =>
+      _SocialOnboardingDialogState();
+}
+
+class _SocialOnboardingDialogState extends State<_SocialOnboardingDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _nameController;
+  late final TextEditingController _phoneController;
+  late final TextEditingController _clinicController;
+  late String _role;
+  bool _submitting = false;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(text: widget.pending.displayName);
+    _phoneController = TextEditingController();
+    _clinicController = TextEditingController();
+    _role = widget.initialRole == 'vet' ? 'vet' : 'owner';
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _phoneController.dispose();
+    _clinicController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _confirm() async {
+    if (!_formKey.currentState!.validate() || _submitting) return;
+    setState(() {
+      _submitting = true;
+      _errorText = null;
+    });
+    try {
+      await widget.onSubmit(
+        name: _nameController.text,
+        role: _role,
+        phone: _phoneController.text,
+        clinicName: _role == 'vet' ? _clinicController.text : '',
+      );
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _errorText = e.toString().replaceFirst('Bad state: ', '');
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final providerLabel =
+        widget.pending.provider == 'apple' ? 'Apple' : 'Google';
+
+    return AlertDialog(
+      title: const Text('Completa tu perfil'),
+      content: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Conectaste con $providerLabel${widget.pending.email.isNotEmpty ? ' (${widget.pending.email})' : ''}. Elige cómo usarás Ficha Pet:',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 12),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment<String>(
+                    value: 'owner',
+                    icon: Icon(Icons.pets_rounded),
+                    label: Text('Dueño'),
+                  ),
+                  ButtonSegment<String>(
+                    value: 'vet',
+                    icon: Icon(Icons.medical_services_rounded),
+                    label: Text('Veterinario'),
+                  ),
+                ],
+                selected: {_role},
+                onSelectionChanged: _submitting
+                    ? null
+                    : (set) => setState(() => _role = set.first),
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _nameController,
+                textCapitalization: TextCapitalization.words,
+                decoration: InputDecoration(
+                  labelText:
+                      _role == 'vet' ? 'Nombre del Veterinario' : 'Nombre completo',
+                  prefixIcon: const Icon(Icons.badge_rounded),
+                ),
+                validator: (v) {
+                  if (v == null || v.trim().length < 2) {
+                    return 'Ingresa tu nombre completo';
+                  }
+                  return null;
+                },
+              ),
+              if (_role == 'vet') ...[
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _clinicController,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: const InputDecoration(
+                    labelText: 'Clínica o Consultorio (opcional)',
+                    prefixIcon: Icon(Icons.local_hospital_rounded),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _phoneController,
+                keyboardType: TextInputType.phone,
+                decoration: const InputDecoration(
+                  labelText: 'Teléfono (opcional)',
+                  prefixIcon: Icon(Icons.call_rounded),
+                ),
+              ),
+              if (_errorText != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _errorText!,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: scheme.error,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _submitting ? null : () => Navigator.pop(context, false),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: _submitting ? null : _confirm,
+          child: _submitting
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Finalizar registro'),
+        ),
+      ],
     );
   }
 }

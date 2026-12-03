@@ -84,6 +84,65 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
+  Future<void> _openPasswordResetDialog(AuthProvider auth) async {
+    final resetCtrl = TextEditingController(text: _emailController.text.trim());
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Recuperar contraseña'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Te enviaremos un enlace seguro a tu correo para restablecer tu contraseña.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: resetCtrl,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(
+                labelText: 'Correo electrónico',
+                prefixIcon: Icon(Icons.alternate_email_rounded),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Enviar enlace'),
+          ),
+        ],
+      ),
+    );
+    final email = resetCtrl.text.trim();
+    resetCtrl.dispose();
+    if (confirmed != true || !mounted) return;
+    try {
+      await auth.sendPasswordReset(email);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text('Revisa $email para restablecer tu contraseña.'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(e.toString().replaceFirst('Bad state: ', '')),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -326,6 +385,16 @@ class _AuthScreenState extends State<AuthScreen> {
                                     ? 'Entrar a mi cuenta'
                                     : 'Crear cuenta y entrar'),
                               ),
+                              if (_isLogin &&
+                                  auth.apiService.supportsPasswordReset) ...[
+                                const SizedBox(height: 6),
+                                TextButton(
+                                  onPressed: auth.isBusy
+                                      ? null
+                                      : () => _openPasswordResetDialog(auth),
+                                  child: const Text('¿Olvidaste tu contraseña?'),
+                                ),
+                              ],
                               if (widget.showDevControls ?? AppConfig.devMode) ...[
                                 const SizedBox(height: 12),
                                 FilledButton.tonalIcon(
@@ -346,19 +415,21 @@ class _AuthScreenState extends State<AuthScreen> {
                                   label: const Text(
                                       'Acceso rápido · Veterinario (Demo)'),
                                 ),
-                                const SizedBox(height: 6),
-                                TextButton.icon(
-                                  onPressed: auth.isBusy
-                                      ? null
-                                      : () => openServerConfigDialog(context),
-                                  icon: Icon(
-                                    auth.isServerConnected
-                                        ? Icons.cloud_done_rounded
-                                        : Icons.dns_rounded,
-                                    size: 18,
+                                if (!auth.isFirebaseBackend) ...[
+                                  const SizedBox(height: 6),
+                                  TextButton.icon(
+                                    onPressed: auth.isBusy
+                                        ? null
+                                        : () => openServerConfigDialog(context),
+                                    icon: Icon(
+                                      auth.isServerConnected
+                                          ? Icons.cloud_done_rounded
+                                          : Icons.dns_rounded,
+                                      size: 18,
+                                    ),
+                                    label: const Text('Configurar servidor'),
                                   ),
-                                  label: const Text('Configurar servidor'),
-                                ),
+                                ],
                               ],
                               const SizedBox(height: 10),
                               TextButton.icon(

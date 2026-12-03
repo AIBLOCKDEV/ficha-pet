@@ -55,3 +55,4 @@ ios/Runner/GeneratedPluginRegistrant.*
 /server/data/.dev_admin_credentials
 /server/.env
 /server/node_modules/
+/.firebase/

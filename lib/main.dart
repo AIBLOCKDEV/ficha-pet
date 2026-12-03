@@ -1,37 +1,61 @@
 import 'dart:async';
 
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:provider/provider.dart';
+import 'package:ficha_pet/firebase_options.dart';
 import 'package:ficha_pet/providers/auth_provider.dart';
 import 'package:ficha_pet/providers/pet_provider.dart';
 import 'package:ficha_pet/screens/auth_screen.dart';
 import 'package:ficha_pet/screens/dashboard_screen.dart';
+import 'package:ficha_pet/services/api_service.dart';
+import 'package:ficha_pet/services/firebase_api_service.dart';
 import 'package:ficha_pet/services/telemetry_service.dart';
+import 'package:ficha_pet/utils/app_config.dart';
 import 'package:ficha_pet/utils/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializeDateFormatting('es');
-  TelemetryService.installGlobalErrorHandlers();
-  runApp(const MyApp());
+
+  ApiService? apiService;
+  if (AppConfig.useFirebase) {
+    try {
+      await Firebase.initializeApp(
+        options: DefaultFirebaseOptions.currentPlatform,
+      );
+      apiService = FirebaseApiService();
+    } catch (e) {
+      debugPrint('Firebase initialization error: $e');
+    }
+  }
+  apiService ??= ApiService();
+
+  TelemetryService.installGlobalErrorHandlers(
+    service: TelemetryService(apiService: apiService),
+  );
+  runApp(MyApp(apiService: apiService));
 }
 
 class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+  final ApiService? apiService;
+
+  const MyApp({super.key, this.apiService});
 
   @override
   Widget build(BuildContext context) {
+    final resolvedApi = apiService ?? ApiService();
     return MultiProvider(
       providers: [
         ChangeNotifierProvider<AuthProvider>(
-          create: (_) => AuthProvider()..initialize(),
+          create: (_) => AuthProvider(apiService: resolvedApi)..initialize(),
         ),
         ChangeNotifierProxyProvider<AuthProvider, PetProvider>(
-          create: (_) => PetProvider(),
+          create: (_) => PetProvider(apiService: resolvedApi),
           update: (_, auth, petProvider) {
-            final provider = petProvider ?? PetProvider();
+            final provider = petProvider ?? PetProvider(apiService: resolvedApi);
             provider.setOnUnauthorized(auth.markNeedsReauth);
             auth.setOnAccountDeleted(provider.deleteAllDataForUser);
 

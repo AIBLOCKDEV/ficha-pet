@@ -39,7 +39,7 @@ class LegalPrivacyScreen extends StatelessWidget {
                     '• Cámara: usada para fotografiar a tu mascota, su carnet de vacunación y escanear códigos QR clínicos.\n'
                     '• Galería / Fotos: usada para adjuntar imágenes o exámenes existentes.\n'
                     '• Notificaciones locales: usadas para recordatorios preventivos y vencidos de vacunas y desparasitaciones.\n\n'
-                    '3. Seguridad y eliminación de cuenta: las credenciales se protegen mediante cifrado en el almacenamiento seguro del dispositivo y hashing criptográfico en el servidor. Puedes eliminar permanentemente tu cuenta y todos tus datos asociados en cualquier momento desde Mi Perfil → Eliminar mi cuenta.\n\n'
+                    '3. Seguridad, nube Firebase y eliminación de cuenta: Ficha Pet utiliza Google Firebase (Firebase Authentication y Cloud Firestore) para sincronizar cuentas y fichas clínicas entre dueños y veterinarios autorizados mediante tránsito cifrado y reglas estrictas de acceso por rol. Las credenciales locales también se resguardan en el almacenamiento seguro del dispositivo. Puedes eliminar permanentemente tu cuenta y todos tus datos asociados en cualquier momento desde Mi Perfil → Eliminar mi cuenta.\n\n'
                     '4. Soporte técnico y mejora continua: si envías sugerencias o reportes desde la aplicación, o ante fallos técnicos capturados para diagnóstico, la información se usa exclusivamente para dar seguimiento y mejorar Ficha Pet. Los análisis y exportaciones futuras para herramientas inteligentes se generan siempre de forma estrictamente anonimizada, sin datos personales ni archivos privados.',
                     style: TextStyle(height: 1.45),
                   ),

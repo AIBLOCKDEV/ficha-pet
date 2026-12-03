@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FichaPet Admin · Firebase Cloud</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div id="login-view" class="login-shell">
+      <div class="card login-card">
+        <div class="brand-badge">FichaPet · Firebase Cloud (us-central1)</div>
+        <h1>Panel de Administración</h1>
+        <p class="muted">
+          Inicia sesión con tu cuenta autorizada en Firebase (`admins/{uid}`) para gestionar sugerencias, clientes, veterinarios y datasets IA.
+        </p>
+        <form id="login-form" class="stack mt-8">
+          <label class="field">
+            <span>Correo de administrador</span>
+            <input id="login-email" type="email" required autocomplete="username" placeholder="admin@fichapet.com" />
+          </label>
+          <label class="field">
+            <span>Contraseña</span>
+            <input id="login-password" type="password" required autocomplete="current-password" />
+          </label>
+          <div id="login-error" class="alert hidden"></div>
+          <button type="submit" class="btn btn-primary">Entrar al panel</button>
+        </form>
+      </div>
+    </div>
+
+    <div id="app-view" class="app-shell hidden">
+      <header class="topbar">
+        <div class="topbar-brand">
+          <strong>FichaPet Admin</strong>
+          <span id="admin-email-label" class="pill pill-muted"></span>
+        </div>
+        <nav class="tabs" role="tablist">
+          <button class="tab active" data-tab="overview">Resumen</button>
+          <button class="tab" data-tab="tickets">Sugerencias y Soporte</button>
+          <button class="tab" data-tab="users">Clientes y Veterinarios</button>
+          <button class="tab" data-tab="ai">Errores y Datos IA</button>
+        </nav>
+        <div class="topbar-actions">
+          <button id="refresh-btn" class="btn btn-secondary">Actualizar</button>
+          <button id="logout-btn" class="btn btn-ghost">Salir</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <div id="global-toast" class="toast hidden"></div>
+
+        <!-- TAB 1: OVERVIEW -->
+        <section id="tab-overview" class="tab-panel">
+          <div id="kpi-grid" class="kpi-grid"></div>
+          <div class="card">
+            <div class="card-header">
+              <h2>Últimas sugerencias e inconvenientes</h2>
+            </div>
+            <div id="recent-tickets-list" class="stack"></div>
+          </div>
+        </section>
+
+        <!-- TAB 2: TICKETS -->
+        <section id="tab-tickets" class="tab-panel hidden">
+          <div class="card filters-bar">
+            <input id="ticket-q" type="search" placeholder="Buscar por título, descripción o usuario..." />
+            <select id="ticket-status">
+              <option value="">Todos los estados</option>
+              <option value="open">Abierto</option>
+              <option value="in_review">En revisión</option>
+              <option value="resolved">Resuelto</option>
+              <option value="closed">Cerrado</option>
+            </select>
+            <select id="ticket-category">
+              <option value="">Todas las categorías</option>
+              <option value="feature_request">Nueva función</option>
+              <option value="bug">Problema / Bug</option>
+              <option value="clinical_workflow">Flujo clínico</option>
+              <option value="ux">Diseño / UX</option>
+              <option value="other">Otro</option>
+            </select>
+            <select id="ticket-role">
+              <option value="">Todos los roles</option>
+              <option value="vet">Veterinario</option>
+              <option value="owner">Dueño</option>
+            </select>
+          </div>
+          <div class="split-layout">
+            <div id="tickets-list" class="card stack list-pane"></div>
+            <div id="ticket-detail" class="card detail-pane">
+              <p class="muted">Selecciona una solicitud para revisarla, responder al usuario o etiquetarla para producto/IA.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: USERS -->
+        <section id="tab-users" class="tab-panel hidden">
+          <div class="card filters-bar">
+            <input id="user-q" type="search" placeholder="Buscar cliente o veterinario por nombre, correo o clínica..." />
+            <select id="user-role">
+              <option value="">Todos los roles</option>
+              <option value="vet">Veterinarios</option>
+              <option value="owner">Dueños / Clientes</option>
+            </select>
+          </div>
+          <div class="split-layout">
+            <div class="card list-pane">
+              <div id="users-list" class="stack"></div>
+            </div>
+            <div id="user-detail" class="card detail-pane">
+              <p class="muted">Selecciona una cuenta para ver sus datos, mascotas vinculadas, editar su perfil o enviar correo de recuperación.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: TELEMETRY & AI -->
+        <section id="tab-ai" class="tab-panel hidden">
+          <div class="card stack">
+            <div class="card-header">
+              <div>
+                <h2>Exportar Dataset Anonimizado para IA</h2>
+                <p class="muted">
+                  Generado en tu navegador desde Cloud Firestore. Excluye nombres, correos, teléfonos, códigos y fotos; neutraliza fórmulas CSV y anonimiza IDs con HMAC-SHA256.
+                </p>
+              </div>
+            </div>
+            <div class="export-actions">
+              <button class="btn btn-primary" data-export-type="all" data-export-format="jsonl">Descargar Todo (JSONL)</button>
+              <button class="btn btn-secondary" data-export-type="clinical" data-export-format="jsonl">Solo Clínico (JSONL)</button>
+              <button class="btn btn-secondary" data-export-type="feedback" data-export-format="jsonl">Solo Sugerencias (JSONL)</button>
+              <button class="btn btn-secondary" data-export-type="clinical" data-export-format="csv">Clínico (CSV)</button>
+              <button class="btn btn-secondary" data-export-type="feedback" data-export-format="csv">Sugerencias (CSV)</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Telemetría de Errores (App Flutter)</h2>
+              <div class="inline-controls">
+                <select id="tel-level">
+                  <option value="">Todos los niveles</option>
+                  <option value="error">Error</option>
+                  <option value="fatal">Fatal</option>
+                  <option value="warning">Warning</option>
+                </select>
+              </div>
+            </div>
+            <div id="telemetry-list" class="stack"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script src="/__/firebase/11.0.2/firebase-app-compat.js"></script>
+    <script src="/__/firebase/11.0.2/firebase-auth-compat.js"></script>
+    <script src="/__/firebase/11.0.2/firebase-firestore-compat.js"></script>
+    <script src="/firebase-config.js"></script>
+    <script src="/ai_dataset_web.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>

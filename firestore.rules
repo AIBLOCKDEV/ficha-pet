@@ -1,0 +1,758 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (Ficha Pet)
+// ===============================================================
+//
+// Collection: admins/{uid}
+//   - Server-managed allowlist of admin UIDs. No client writes or listing.
+//
+// Collection: users/{uid}
+//   - id: string (required, immutable, == uid)
+//   - name: string (required, 2..120 chars)
+//   - email: string (required, immutable for self, <= 200 chars)
+//   - phone: string (required, <= 40 chars)
+//   - role: string (required, 'owner' | 'vet', immutable for self)
+//   - clinicName: string (required, <= 120 chars)
+//   - avatarBase64: string (required, <= 300000 chars)
+//   - themeSeedIndex: int (required, 0..20)
+//   - themeMode: string (required, 'light' | 'dark' | 'system')
+//   - pushEnabled: bool (required)
+//   - advanceDays: int (required, 1..90)
+//   - isSuspended: bool (required, false on create, immutable for self)
+//   - createdAt: string (required, immutable, <= 64 chars)
+//   - updatedAt: string (required, <= 64 chars)
+//
+// Collection: account_tombstones/{uid}
+//   - deletedAt: string (required, 1..64 chars)
+//   - Written atomically when an active user deletes their account to block delete+recreate privilege escalation.
+//
+// Collection: share_codes/{code}
+//   - petId: int (required, immutable)
+//   - ownerId: string (required, immutable, == creator uid)
+//   - updatedAt: string (required, <= 64 chars)
+//
+// Collection: pets/{petId}
+//   - id: int (required, immutable)
+//   - ownerId: string (required, immutable, <= 128 chars)
+//   - linkedVetIds: list (required, <= 25 items)
+//   - shareCode: string (required, 6..20 chars, owner-rotatable)
+//   - lastLinkCode: string (optional, <= 160 chars, set only on vet QR-link as '<vetUid>:<shareCode>')
+//   - name, type, birthday, weight, gender, breed, chip: string (required, <= 120 chars)
+//   - lastVaccineDate, nextVaccineDate, vaccineType: string (required, <= 160 chars)
+//   - lastDewormingDate, nextDewormingDate, dewormingProduct: string (required, <= 160 chars)
+//   - ownerMedicalHistory: list (required, <= 100 items)
+//   - vetMedicalHistory: list (required, <= 100 items, vet-authored)
+//   - weightHistory: list (required, <= 150 items)
+//   - files: map { petImage: string <= 250000, vaccineCard: string <= 250000, ownerExamsMeta: list <= 25 }
+//   - vetExamsMeta: list (required, <= 25 items, vet-authored)
+//   - emergencyContact: map { name?: string <= 120, phone?: string <= 40, address?: string <= 200 }
+//   - prescriptions: list (required, <= 40 items, vet-authored)
+//   - clinicalLocks: map { vaccineByVet: bool, vaccineVetName: string <= 120, dewormingByVet: bool, dewormingVetName: string <= 120 } (vet-authored)
+//   - ownerUpdatedAt, clinicalUpdatedAt, updatedAt: string (required, <= 64 chars)
+//
+// Subcollection: pets/{petId}/exams/{examId}
+//   - id, name, type, data, authorRole, authorId, authorName, createdAt
+//
+// Subcollection: pets/{petId}/vet_pins/{vetId}
+//   - vetId, petId, isPinned, pinnedNote, updatedAt
+//
+// Subcollection: pets/{petId}/messages/{msgId}
+//   - id, petId, senderId, senderName, senderRole, body, readBy, createdAt
+//
+// Collection: support_tickets/{ticketId}
+//   - id, userId, userName, userRole, clinicName, category, title, description,
+//     appVersion, platform, status, priority, adminReply, tags, createdAt, updatedAt, resolvedAt
+//   - Note: adminNotes is NEVER stored here; it lives in support_tickets/{ticketId}/internal/{docId}.
+//
+// Subcollection: support_tickets/{ticketId}/internal/{docId}
+//   - Admin-only internal notes and metadata.
+//
+// Collection: telemetry_events/{eventId}
+//   - id, source, level, userId, userRole, errorType, message, stackExcerpt,
+//     route, appVersion, platform, createdAt
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuth() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuth() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function userExists() {
+      return isAuth() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return userExists() && userData().isSuspended != true;
+    }
+
+    function isVet() {
+      return isActiveUser() && userData().role == 'vet';
+    }
+
+    function petExists(petId) {
+      return exists(/databases/$(database)/documents/pets/$(petId));
+    }
+
+    function petData(petId) {
+      return get(/databases/$(database)/documents/pets/$(petId)).data;
+    }
+
+    function isStrLen(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isListMax(val, maxSize) {
+      return val is list && val.size() <= maxSize;
+    }
+
+    function hasExactKeys(data, fields) {
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function userFields() {
+      return [
+        'id', 'name', 'email', 'phone', 'role', 'clinicName',
+        'avatarBase64', 'themeSeedIndex', 'themeMode', 'pushEnabled',
+        'advanceDays', 'isSuspended', 'createdAt', 'updatedAt'
+      ];
+    }
+
+    function isValidUserDoc(data, uid) {
+      return hasExactKeys(data, userFields()) &&
+        data.id is string &&
+        data.id == uid &&
+        isStrLen(data.name, 2, 120) &&
+        isStrLen(data.email, 0, 200) &&
+        isStrLen(data.phone, 0, 40) &&
+        data.role in ['owner', 'vet'] &&
+        isStrLen(data.clinicName, 0, 120) &&
+        isStrLen(data.avatarBase64, 0, 300000) &&
+        data.themeSeedIndex is int &&
+        data.themeSeedIndex >= 0 &&
+        data.themeSeedIndex <= 20 &&
+        data.themeMode in ['light', 'dark', 'system'] &&
+        data.pushEnabled is bool &&
+        data.advanceDays is int &&
+        data.advanceDays >= 1 &&
+        data.advanceDays <= 90 &&
+        data.isSuspended is bool &&
+        isStrLen(data.createdAt, 0, 64) &&
+        isStrLen(data.updatedAt, 0, 64);
+    }
+
+    function isValidShareCode(data) {
+      return hasExactKeys(data, ['petId', 'ownerId', 'updatedAt']) &&
+        data.petId is int &&
+        isStrLen(data.ownerId, 1, 128) &&
+        isStrLen(data.updatedAt, 0, 64);
+    }
+
+    function requiredPetFields() {
+      return [
+        'id', 'ownerId', 'linkedVetIds', 'shareCode',
+        'name', 'type', 'birthday', 'weight', 'gender', 'breed', 'chip',
+        'lastVaccineDate', 'nextVaccineDate', 'vaccineType',
+        'lastDewormingDate', 'nextDewormingDate', 'dewormingProduct',
+        'ownerMedicalHistory', 'vetMedicalHistory', 'weightHistory',
+        'files', 'vetExamsMeta', 'emergencyContact', 'prescriptions',
+        'clinicalLocks', 'ownerUpdatedAt', 'clinicalUpdatedAt', 'updatedAt'
+      ];
+    }
+
+    function allowedPetFields() {
+      return [
+        'id', 'ownerId', 'linkedVetIds', 'shareCode', 'lastLinkCode',
+        'name', 'type', 'birthday', 'weight', 'gender', 'breed', 'chip',
+        'lastVaccineDate', 'nextVaccineDate', 'vaccineType',
+        'lastDewormingDate', 'nextDewormingDate', 'dewormingProduct',
+        'ownerMedicalHistory', 'vetMedicalHistory', 'weightHistory',
+        'files', 'vetExamsMeta', 'emergencyContact', 'prescriptions',
+        'clinicalLocks', 'ownerUpdatedAt', 'clinicalUpdatedAt', 'updatedAt'
+      ];
+    }
+
+    function isValidPetFiles(files) {
+      return files is map &&
+        hasExactKeys(files, ['petImage', 'vaccineCard', 'ownerExamsMeta']) &&
+        isStrLen(files.petImage, 0, 250000) &&
+        isStrLen(files.vaccineCard, 0, 250000) &&
+        isListMax(files.ownerExamsMeta, 25);
+    }
+
+    function isValidEmergencyContact(ec) {
+      return ec is map &&
+        ec.keys().hasOnly(['name', 'phone', 'address']) &&
+        (!('name' in ec) || isStrLen(ec.name, 0, 120)) &&
+        (!('phone' in ec) || isStrLen(ec.phone, 0, 40)) &&
+        (!('address' in ec) || isStrLen(ec.address, 0, 200));
+    }
+
+    function isValidClinicalLocks(locks) {
+      return locks is map &&
+        hasExactKeys(locks, [
+          'vaccineByVet', 'vaccineVetName',
+          'dewormingByVet', 'dewormingVetName'
+        ]) &&
+        locks.vaccineByVet is bool &&
+        isStrLen(locks.vaccineVetName, 0, 120) &&
+        locks.dewormingByVet is bool &&
+        isStrLen(locks.dewormingVetName, 0, 120);
+    }
+
+    function isValidPet(data) {
+      return data.keys().hasAll(requiredPetFields()) &&
+        data.keys().hasOnly(allowedPetFields()) &&
+        data.id is int &&
+        isStrLen(data.ownerId, 1, 128) &&
+        isListMax(data.linkedVetIds, 25) &&
+        isStrLen(data.shareCode, 6, 20) &&
+        (!('lastLinkCode' in data) || isStrLen(data.lastLinkCode, 0, 160)) &&
+        isStrLen(data.name, 0, 120) &&
+        isStrLen(data.type, 0, 120) &&
+        isStrLen(data.birthday, 0, 120) &&
+        isStrLen(data.weight, 0, 120) &&
+        isStrLen(data.gender, 0, 120) &&
+        isStrLen(data.breed, 0, 120) &&
+        isStrLen(data.chip, 0, 120) &&
+        isStrLen(data.lastVaccineDate, 0, 160) &&
+        isStrLen(data.nextVaccineDate, 0, 160) &&
+        isStrLen(data.vaccineType, 0, 160) &&
+        isStrLen(data.lastDewormingDate, 0, 160) &&
+        isStrLen(data.nextDewormingDate, 0, 160) &&
+        isStrLen(data.dewormingProduct, 0, 160) &&
+        isListMax(data.ownerMedicalHistory, 100) &&
+        isListMax(data.vetMedicalHistory, 100) &&
+        isListMax(data.weightHistory, 150) &&
+        isValidPetFiles(data.files) &&
+        isListMax(data.vetExamsMeta, 25) &&
+        isValidEmergencyContact(data.emergencyContact) &&
+        isListMax(data.prescriptions, 40) &&
+        isValidClinicalLocks(data.clinicalLocks) &&
+        isStrLen(data.ownerUpdatedAt, 0, 64) &&
+        isStrLen(data.clinicalUpdatedAt, 0, 64) &&
+        isStrLen(data.updatedAt, 0, 64);
+    }
+
+    function isValidExam(data) {
+      return hasExactKeys(data, [
+          'id', 'name', 'type', 'data',
+          'authorRole', 'authorId', 'authorName', 'createdAt'
+        ]) &&
+        isStrLen(data.id, 1, 128) &&
+        isStrLen(data.name, 0, 200) &&
+        isStrLen(data.type, 0, 64) &&
+        isStrLen(data.data, 0, 700000) &&
+        data.authorRole in ['owner', 'vet'] &&
+        isStrLen(data.authorId, 1, 128) &&
+        isStrLen(data.authorName, 0, 120) &&
+        isStrLen(data.createdAt, 0, 64);
+    }
+
+    function isValidVetPin(data, vetId) {
+      return hasExactKeys(data, ['vetId', 'petId', 'isPinned', 'pinnedNote', 'updatedAt']) &&
+        isStrLen(data.vetId, 1, 128) &&
+        data.vetId == vetId &&
+        (data.petId is int || isStrLen(data.petId, 1, 128)) &&
+        data.isPinned is bool &&
+        isStrLen(data.pinnedNote, 0, 500) &&
+        isStrLen(data.updatedAt, 0, 64);
+    }
+
+    function isValidPetMessage(data) {
+      return hasExactKeys(data, [
+          'id', 'petId', 'senderId', 'senderName',
+          'senderRole', 'body', 'readBy', 'createdAt'
+        ]) &&
+        isStrLen(data.id, 1, 128) &&
+        (data.petId is int || isStrLen(data.petId, 1, 128)) &&
+        isStrLen(data.senderId, 1, 128) &&
+        isStrLen(data.senderName, 0, 120) &&
+        data.senderRole in ['owner', 'vet'] &&
+        isStrLen(data.body, 1, 1000) &&
+        isListMax(data.readBy, 55) &&
+        isStrLen(data.createdAt, 0, 64);
+    }
+
+    function isValidSupportTicket(data) {
+      return hasExactKeys(data, [
+          'id', 'userId', 'userName', 'userRole', 'clinicName',
+          'category', 'title', 'description', 'appVersion', 'platform',
+          'status', 'priority', 'adminReply', 'tags',
+          'createdAt', 'updatedAt', 'resolvedAt'
+        ]) &&
+        isStrLen(data.id, 1, 128) &&
+        isStrLen(data.userId, 1, 128) &&
+        isStrLen(data.userName, 0, 120) &&
+        data.userRole in ['owner', 'vet'] &&
+        isStrLen(data.clinicName, 0, 120) &&
+        data.category in ['feature_request', 'bug', 'clinical_workflow', 'ux', 'other'] &&
+        isStrLen(data.title, 3, 140) &&
+        isStrLen(data.description, 5, 2000) &&
+        isStrLen(data.appVersion, 0, 40) &&
+        isStrLen(data.platform, 0, 40) &&
+        data.status in ['open', 'in_review', 'resolved', 'closed'] &&
+        data.priority in ['low', 'normal', 'high', 'urgent'] &&
+        isStrLen(data.adminReply, 0, 2000) &&
+        isListMax(data.tags, 20) &&
+        isStrLen(data.createdAt, 0, 64) &&
+        isStrLen(data.updatedAt, 0, 64) &&
+        isStrLen(data.resolvedAt, 0, 64);
+    }
+
+    function isValidTelemetryEvent(data) {
+      return hasExactKeys(data, [
+          'id', 'source', 'level', 'userId', 'userRole',
+          'errorType', 'message', 'stackExcerpt',
+          'route', 'appVersion', 'platform', 'createdAt'
+        ]) &&
+        isStrLen(data.id, 1, 128) &&
+        data.source == 'client' &&
+        data.level in ['error', 'fatal', 'warning'] &&
+        isStrLen(data.userId, 1, 128) &&
+        data.userRole in ['owner', 'vet'] &&
+        isStrLen(data.errorType, 0, 120) &&
+        isStrLen(data.message, 1, 600) &&
+        isStrLen(data.stackExcerpt, 0, 1200) &&
+        isStrLen(data.route, 0, 200) &&
+        isStrLen(data.appVersion, 0, 40) &&
+        isStrLen(data.platform, 0, 40) &&
+        isStrLen(data.createdAt, 0, 64);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. Admins allowlist (read-only self-check; never client-writable)
+    match /admins/{uid} {
+      allow get: if isAuth() && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    // 2. Account tombstones (prevents delete+recreate unsuspend or owner->vet escalation)
+    match /account_tombstones/{uid} {
+      allow get: if isAuth() && (request.auth.uid == uid || isAdmin());
+      allow create: if isActiveUser() &&
+        request.auth.uid == uid &&
+        request.resource.data.keys().hasOnly(['deletedAt']) &&
+        isStrLen(request.resource.data.deletedAt, 1, 64);
+      allow list, update, delete: if false;
+    }
+
+    // 3. Users
+    match /users/{uid} {
+      // Suspended users can still read their own doc to display suspension notice
+      allow get: if isAuth() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isAuth() &&
+        request.auth.uid == uid &&
+        !exists(/databases/$(database)/documents/account_tombstones/$(uid)) &&
+        isValidUserDoc(request.resource.data, uid) &&
+        request.resource.data.isSuspended == false;
+
+      allow update: if isValidUserDoc(request.resource.data, uid) && (
+        // Self update (active users only; cannot escalate role or unsuspend)
+        (
+          isActiveUser() &&
+          request.auth.uid == uid &&
+          areImmutableFieldsUnchanged(['id', 'role', 'email', 'isSuspended', 'createdAt']) &&
+          request.resource.data.id == resource.data.id &&
+          request.resource.data.role == resource.data.role &&
+          request.resource.data.email == resource.data.email &&
+          request.resource.data.isSuspended == resource.data.isSuspended &&
+          request.resource.data.createdAt == resource.data.createdAt
+        ) ||
+        // Admin update (bounded to administrative fields)
+        (
+          isAdmin() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name', 'phone', 'role', 'clinicName', 'isSuspended', 'updatedAt'
+          ])
+        )
+      );
+
+      allow delete: if isAdmin() || (
+        isActiveUser() &&
+        request.auth.uid == uid &&
+        existsAfter(/databases/$(database)/documents/account_tombstones/$(uid))
+      );
+    }
+
+    // 4. Share codes (for QR / code linking by vets)
+    match /share_codes/{code} {
+      allow get: if isAdmin() ||
+        (isActiveUser() && (resource.data.ownerId == request.auth.uid || isVet()));
+      allow list: if isAdmin();
+
+      allow create: if isActiveUser() &&
+        isValidShareCode(request.resource.data) &&
+        request.resource.data.ownerId == request.auth.uid &&
+        existsAfter(/databases/$(database)/documents/pets/$(string(request.resource.data.petId))) &&
+        getAfter(/databases/$(database)/documents/pets/$(string(request.resource.data.petId))).data.ownerId == request.auth.uid;
+
+      allow update: if isValidShareCode(request.resource.data) &&
+        request.resource.data.ownerId == resource.data.ownerId &&
+        request.resource.data.petId == resource.data.petId &&
+        (
+          isAdmin() || (
+            isActiveUser() &&
+            resource.data.ownerId == request.auth.uid &&
+            existsAfter(/databases/$(database)/documents/pets/$(string(resource.data.petId))) &&
+            getAfter(/databases/$(database)/documents/pets/$(string(resource.data.petId))).data.ownerId == request.auth.uid
+          )
+        );
+
+      allow delete: if isAdmin() ||
+        (isActiveUser() && resource.data.ownerId == request.auth.uid);
+    }
+
+    // 4. Pets and subcollections
+    match /pets/{petId} {
+      allow get, list: if isAdmin() || (
+        isActiveUser() && (
+          resource.data.ownerId == request.auth.uid ||
+          request.auth.uid in resource.data.linkedVetIds
+        )
+      );
+
+      allow create: if isActiveUser() &&
+        isValidPet(request.resource.data) &&
+        request.resource.data.ownerId == request.auth.uid &&
+        request.resource.data.linkedVetIds == [] &&
+        (!('lastLinkCode' in request.resource.data) || request.resource.data.lastLinkCode == '') &&
+        (
+          isVet() || (
+            request.resource.data.prescriptions == [] &&
+            request.resource.data.vetMedicalHistory == [] &&
+            request.resource.data.vetExamsMeta == [] &&
+            request.resource.data.clinicalLocks.vaccineByVet == false &&
+            request.resource.data.clinicalLocks.vaccineVetName == '' &&
+            request.resource.data.clinicalLocks.dewormingByVet == false &&
+            request.resource.data.clinicalLocks.dewormingVetName == ''
+          )
+        );
+
+      allow update: if isValidPet(request.resource.data) && (
+        // 1) Non-vet Owner: cannot alter vet-authored fields or locked vaccine/deworming fields
+        (
+          isActiveUser() &&
+          !isVet() &&
+          resource.data.ownerId == request.auth.uid &&
+          areImmutableFieldsUnchanged([
+            'id', 'ownerId', 'vetMedicalHistory',
+            'vetExamsMeta', 'prescriptions', 'clinicalLocks',
+            'clinicalUpdatedAt', 'lastLinkCode'
+          ]) &&
+          request.resource.data.id == resource.data.id &&
+          request.resource.data.ownerId == resource.data.ownerId &&
+          request.resource.data.vetMedicalHistory == resource.data.vetMedicalHistory &&
+          request.resource.data.vetExamsMeta == resource.data.vetExamsMeta &&
+          request.resource.data.prescriptions == resource.data.prescriptions &&
+          request.resource.data.clinicalLocks == resource.data.clinicalLocks &&
+          request.resource.data.clinicalUpdatedAt == resource.data.clinicalUpdatedAt &&
+          (
+            resource.data.clinicalLocks.vaccineByVet != true || (
+              request.resource.data.lastVaccineDate == resource.data.lastVaccineDate &&
+              request.resource.data.nextVaccineDate == resource.data.nextVaccineDate &&
+              request.resource.data.vaccineType == resource.data.vaccineType &&
+              request.resource.data.files.vaccineCard == resource.data.files.vaccineCard
+            )
+          ) &&
+          (
+            resource.data.clinicalLocks.dewormingByVet != true || (
+              request.resource.data.lastDewormingDate == resource.data.lastDewormingDate &&
+              request.resource.data.nextDewormingDate == resource.data.nextDewormingDate &&
+              request.resource.data.dewormingProduct == resource.data.dewormingProduct
+            )
+          ) &&
+          resource.data.linkedVetIds.hasAll(request.resource.data.linkedVetIds)
+        ) ||
+        // 2) Vet-Owner: can edit owner & clinical fields and rotate shareCode; id/ownerId/lastLinkCode immutable; can only keep or revoke vets
+        (
+          isVet() &&
+          resource.data.ownerId == request.auth.uid &&
+          areImmutableFieldsUnchanged(['id', 'ownerId', 'lastLinkCode']) &&
+          request.resource.data.id == resource.data.id &&
+          request.resource.data.ownerId == resource.data.ownerId &&
+          resource.data.linkedVetIds.hasAll(request.resource.data.linkedVetIds)
+        ) ||
+        // 3) Linked Vet Clinical Update
+        (
+          isVet() &&
+          resource.data.ownerId != request.auth.uid &&
+          request.auth.uid in resource.data.linkedVetIds &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'weight', 'weightHistory',
+            'lastVaccineDate', 'nextVaccineDate', 'vaccineType',
+            'lastDewormingDate', 'nextDewormingDate', 'dewormingProduct',
+            'vetMedicalHistory', 'vetExamsMeta', 'prescriptions',
+            'clinicalLocks', 'clinicalUpdatedAt', 'updatedAt'
+          ])
+        ) ||
+        // 4) Linked Vet Self-Unlink
+        (
+          isVet() &&
+          resource.data.ownerId != request.auth.uid &&
+          request.auth.uid in resource.data.linkedVetIds &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['linkedVetIds', 'updatedAt']) &&
+          !(request.auth.uid in request.resource.data.linkedVetIds) &&
+          resource.data.linkedVetIds.hasAll(request.resource.data.linkedVetIds) &&
+          request.resource.data.linkedVetIds.size() < resource.data.linkedVetIds.size()
+        ) ||
+        // 5) Vet QR-Link (must prove knowledge of pet's shareCode bound to caller UID)
+        (
+          isVet() &&
+          resource.data.ownerId != request.auth.uid &&
+          !(request.auth.uid in resource.data.linkedVetIds) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'linkedVetIds', 'updatedAt', 'lastLinkCode'
+          ]) &&
+          'lastLinkCode' in request.resource.data.diff(resource.data).affectedKeys() &&
+          request.resource.data.lastLinkCode == request.auth.uid + ':' + resource.data.shareCode &&
+          request.resource.data.linkedVetIds.hasAll(resource.data.linkedVetIds) &&
+          request.auth.uid in request.resource.data.linkedVetIds &&
+          request.resource.data.linkedVetIds.size() == resource.data.linkedVetIds.size() + 1 &&
+          request.resource.data.linkedVetIds.size() <= 25
+        ) ||
+        // 6) Admin Unlink
+        (
+          isAdmin() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['linkedVetIds', 'updatedAt']) &&
+          resource.data.linkedVetIds.hasAll(request.resource.data.linkedVetIds)
+        )
+      );
+
+      allow delete: if isAdmin() ||
+        (isActiveUser() && resource.data.ownerId == request.auth.uid);
+
+      // 4a. Exams subcollection
+      match /exams/{examId} {
+        allow get, list: if isAdmin() || (
+          isActiveUser() &&
+          petExists(petId) &&
+          (
+            petData(petId).ownerId == request.auth.uid ||
+            request.auth.uid in petData(petId).linkedVetIds
+          )
+        );
+
+        allow create: if isActiveUser() &&
+          petExists(petId) &&
+          isValidExam(request.resource.data) &&
+          request.resource.data.authorId == request.auth.uid &&
+          (
+            (!isVet() && petData(petId).ownerId == request.auth.uid && request.resource.data.authorRole == 'owner') ||
+            (isVet() && petData(petId).ownerId == request.auth.uid && request.resource.data.authorRole in ['owner', 'vet']) ||
+            (isVet() && request.auth.uid in petData(petId).linkedVetIds && request.resource.data.authorRole == 'vet')
+          );
+
+        allow update: if isValidExam(request.resource.data) && (
+          isAdmin() || (
+            isActiveUser() &&
+            petExists(petId) &&
+            areImmutableFieldsUnchanged(['id', 'authorId', 'createdAt']) &&
+            request.resource.data.id == resource.data.id &&
+            request.resource.data.authorId == resource.data.authorId &&
+            request.resource.data.createdAt == resource.data.createdAt &&
+            (
+              (
+                !isVet() &&
+                petData(petId).ownerId == request.auth.uid &&
+                resource.data.authorRole == 'owner' &&
+                request.resource.data.authorRole == 'owner'
+              ) ||
+              (
+                isVet() &&
+                petData(petId).ownerId == request.auth.uid &&
+                resource.data.authorRole in ['owner', 'vet'] &&
+                request.resource.data.authorRole in ['owner', 'vet']
+              ) ||
+              (
+                isVet() &&
+                request.auth.uid in petData(petId).linkedVetIds &&
+                resource.data.authorRole == 'vet' &&
+                request.resource.data.authorRole == 'vet'
+              )
+            )
+          )
+        );
+
+        allow delete: if isAdmin() || (
+          isActiveUser() &&
+          petExists(petId) &&
+          (
+            (!isVet() && petData(petId).ownerId == request.auth.uid && resource.data.authorRole == 'owner') ||
+            (isVet() && petData(petId).ownerId == request.auth.uid && resource.data.authorRole in ['owner', 'vet']) ||
+            (isVet() && request.auth.uid in petData(petId).linkedVetIds && resource.data.authorRole == 'vet')
+          )
+        );
+      }
+
+      // 4b. Vet pins subcollection
+      match /vet_pins/{vetId} {
+        allow get, list: if isAdmin() || (
+          isActiveUser() &&
+          petExists(petId) &&
+          (
+            petData(petId).ownerId == request.auth.uid ||
+            request.auth.uid in petData(petId).linkedVetIds
+          )
+        );
+
+        allow create: if isValidVetPin(request.resource.data, vetId) && (
+          isAdmin() || (
+            isVet() &&
+            vetId == request.auth.uid &&
+            petExists(petId) &&
+            (
+              request.auth.uid in petData(petId).linkedVetIds ||
+              petData(petId).ownerId == request.auth.uid
+            )
+          )
+        );
+
+        allow update: if isValidVetPin(request.resource.data, vetId) &&
+          request.resource.data.vetId == resource.data.vetId &&
+          request.resource.data.petId == resource.data.petId && (
+          isAdmin() || (
+            isVet() &&
+            vetId == request.auth.uid &&
+            petExists(petId) &&
+            (
+              request.auth.uid in petData(petId).linkedVetIds ||
+              petData(petId).ownerId == request.auth.uid
+            )
+          )
+        );
+
+        allow delete: if isAdmin() || (
+          isVet() &&
+          vetId == request.auth.uid &&
+          petExists(petId) &&
+          (
+            request.auth.uid in petData(petId).linkedVetIds ||
+            petData(petId).ownerId == request.auth.uid
+          )
+        );
+      }
+
+      // 4c. Messages subcollection
+      match /messages/{msgId} {
+        allow get, list: if isAdmin() || (
+          isActiveUser() &&
+          petExists(petId) &&
+          (
+            petData(petId).ownerId == request.auth.uid ||
+            request.auth.uid in petData(petId).linkedVetIds
+          )
+        );
+
+        allow create: if isActiveUser() &&
+          petExists(petId) &&
+          (
+            petData(petId).ownerId == request.auth.uid ||
+            request.auth.uid in petData(petId).linkedVetIds
+          ) &&
+          isValidPetMessage(request.resource.data) &&
+          request.resource.data.senderId == request.auth.uid &&
+          request.resource.data.senderRole == userData().role &&
+          request.resource.data.readBy == [request.auth.uid];
+
+        allow update: if isActiveUser() &&
+          petExists(petId) &&
+          (
+            petData(petId).ownerId == request.auth.uid ||
+            request.auth.uid in petData(petId).linkedVetIds
+          ) &&
+          isValidPetMessage(request.resource.data) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy']) &&
+          request.resource.data.readBy.hasAll(resource.data.readBy) &&
+          request.auth.uid in request.resource.data.readBy &&
+          (
+            (
+              request.auth.uid in resource.data.readBy &&
+              request.resource.data.readBy == resource.data.readBy
+            ) ||
+            (
+              !(request.auth.uid in resource.data.readBy) &&
+              request.resource.data.readBy.size() == resource.data.readBy.size() + 1
+            )
+          );
+
+        allow delete: if isAdmin() || (
+          isActiveUser() &&
+          petExists(petId) &&
+          petData(petId).ownerId == request.auth.uid
+        );
+      }
+    }
+
+    // 5. Support tickets (public user-facing fields only; no adminNotes)
+    match /support_tickets/{ticketId} {
+      allow get, list: if isAdmin() ||
+        (isActiveUser() && resource.data.userId == request.auth.uid);
+
+      allow create: if isActiveUser() &&
+        isValidSupportTicket(request.resource.data) &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.userRole == userData().role &&
+        request.resource.data.status == 'open' &&
+        request.resource.data.priority == 'normal' &&
+        request.resource.data.adminReply == '' &&
+        request.resource.data.tags == [] &&
+        request.resource.data.resolvedAt == '';
+
+      allow update: if isAdmin() &&
+        isValidSupportTicket(request.resource.data) &&
+        areImmutableFieldsUnchanged(['id', 'userId', 'createdAt']);
+
+      allow delete: if isAdmin();
+
+      // 5a. Internal admin-only ticket notes/metadata
+      match /internal/{docId} {
+        allow read, write: if isAdmin();
+      }
+    }
+
+    // 6. Telemetry events
+    match /telemetry_events/{eventId} {
+      allow create: if isActiveUser() &&
+        isValidTelemetryEvent(request.resource.data) &&
+        request.resource.data.userId == request.auth.uid;
+
+      allow get, list, update, delete: if isAdmin();
+    }
+
+    // Default deny fallback
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

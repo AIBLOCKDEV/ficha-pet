@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:ficha_pet/models/pet.dart';
 import 'package:ficha_pet/models/user.dart';
 import 'package:ficha_pet/services/api_service.dart';
+import 'package:ficha_pet/services/firestore_mapper.dart';
 import 'package:ficha_pet/services/media_storage_service.dart';
 import 'package:ficha_pet/services/notification_service.dart';
 import 'package:ficha_pet/services/qr_service.dart';
@@ -296,9 +297,7 @@ class PetProvider with ChangeNotifier {
   }
 
   bool _isAccountSuspendedError(ApiResult<dynamic> res) {
-    if (res.error != ApiErrorKind.forbidden) return false;
-    final msg = (res.message ?? '').toLowerCase();
-    return msg.contains('suspendid') || !_isActiveUserVet;
+    return res.error == ApiErrorKind.accountSuspended;
   }
 
   /// Evita sincronizaciones concurrentes (poll de 20s + pull-to-refresh +
@@ -409,10 +408,15 @@ class PetProvider with ChangeNotifier {
         final idx = _pets.indexWhere((p) => p.id == remotePet.id);
         if (idx == -1) {
           _pets.add(remotePet);
+          petsChanged = true;
         } else {
-          _pets[idx] = remotePet;
+          final existing = _pets[idx];
+          if (FirestoreMapper.hasSameSyncSnapshot(existing, remotePet)) {
+            continue;
+          }
+          _pets[idx] = _mergePreservingLocalMedia(existing, remotePet);
+          petsChanged = true;
         }
-        petsChanged = true;
       }
 
       if (payload.messages.isNotEmpty) {
@@ -470,19 +474,72 @@ class PetProvider with ChangeNotifier {
     }
   }
 
+  Pet _mergePreservingLocalMedia(Pet existing, Pet remote) {
+    final existingExamsById = {for (final e in existing.files.exams) e.id: e};
+    final mergedExams = remote.files.exams.map((rem) {
+      final old = existingExamsById[rem.id];
+      if (old == null) return rem;
+      final effectiveData = rem.data.isNotEmpty ? rem.data : old.data;
+      final keepLocal = rem.data.isEmpty || rem.data == old.data;
+      return ExamFile(
+        id: rem.id,
+        name: rem.name,
+        type: rem.type,
+        data: effectiveData,
+        localPath: keepLocal ? old.localPath : rem.localPath,
+        authorRole: rem.authorRole,
+        authorId: rem.authorId,
+        authorName: rem.authorName,
+      );
+    }).toList();
+
+    final keepPetImgLocal = existing.files.petImageLocalPath.isNotEmpty &&
+        remote.files.petImageLocalPath.isEmpty &&
+        (remote.ownerUpdatedAt == existing.ownerUpdatedAt ||
+            remote.files.petImage == existing.files.petImage);
+    final keepVaccineLocal = existing.files.vaccineCardLocalPath.isNotEmpty &&
+        remote.files.vaccineCardLocalPath.isEmpty &&
+        (remote.ownerUpdatedAt == existing.ownerUpdatedAt ||
+            remote.files.vaccineCard == existing.files.vaccineCard);
+
+    return remote.copyWith(
+      files: remote.files.copyWith(
+        petImage: keepPetImgLocal ? '' : remote.files.petImage,
+        petImageLocalPath: keepPetImgLocal
+            ? existing.files.petImageLocalPath
+            : remote.files.petImageLocalPath,
+        vaccineCard: keepVaccineLocal ? '' : remote.files.vaccineCard,
+        vaccineCardLocalPath: keepVaccineLocal
+            ? existing.files.vaccineCardLocalPath
+            : remote.files.vaccineCardLocalPath,
+        exams: mergedExams,
+      ),
+    );
+  }
+
   Future<Pet> _preparePetForRemote(Pet pet) async {
-    final petImg = pet.files.petImageLocalPath.isNotEmpty
+    var petImg = pet.files.petImageLocalPath.isNotEmpty
         ? await _mediaStorage.toDataUri(pet.files.petImageLocalPath)
         : pet.files.petImage;
-    final cardImg = pet.files.vaccineCardLocalPath.isNotEmpty
+    if (petImg.isEmpty && pet.files.petImage.isNotEmpty) {
+      petImg = pet.files.petImage;
+    }
+
+    var cardImg = pet.files.vaccineCardLocalPath.isNotEmpty
         ? await _mediaStorage.toDataUri(pet.files.vaccineCardLocalPath)
         : pet.files.vaccineCard;
+    if (cardImg.isEmpty && pet.files.vaccineCard.isNotEmpty) {
+      cardImg = pet.files.vaccineCard;
+    }
 
     final exams = <ExamFile>[];
     for (final ex in pet.files.exams) {
-      final data = ex.localPath.isNotEmpty
+      var data = ex.localPath.isNotEmpty
           ? await _mediaStorage.toDataUri(ex.localPath)
           : ex.data;
+      if (data.isEmpty && ex.data.isNotEmpty) {
+        data = ex.data;
+      }
       exams.add(
         ExamFile(
           id: ex.id,
@@ -1140,7 +1197,9 @@ class PetProvider with ChangeNotifier {
 
     if (_activeUserId.isNotEmpty) {
       final res = await _apiService.deletePetRemote(id);
-      if (res.isOk || res.error == ApiErrorKind.notFound) {
+      if (res.isOk ||
+          res.error == ApiErrorKind.notFound ||
+          res.error == ApiErrorKind.forbidden) {
         _syncState.deletedPetIds.remove(id);
         await _storageService.saveSyncState(uid, _syncState);
       } else if (res.error == ApiErrorKind.unauthorized) {

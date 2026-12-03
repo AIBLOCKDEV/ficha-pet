@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
@@ -17,7 +18,8 @@ class MediaStorageService {
   MediaStorageService({Future<Directory> Function()? baseDirProvider})
       : _baseDirProvider = baseDirProvider;
 
-  bool get _isFlutterTest => Platform.environment.containsKey('FLUTTER_TEST');
+  bool get _isFlutterTest =>
+      !kIsWeb && Platform.environment.containsKey('FLUTTER_TEST');
 
   Future<Directory> _resolveBaseDir() async {
     if (_baseDirProvider != null) {

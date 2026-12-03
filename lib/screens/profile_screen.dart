@@ -343,7 +343,14 @@ class ProfileScreen extends StatelessWidget {
         Card(
           child: Column(
             children: [
-              if (isDev) ...[
+              if (auth.isFirebaseBackend) ...[
+                const ListTile(
+                  leading: Icon(Icons.cloud_done_rounded),
+                  title: Text('Sincronización en la nube'),
+                  subtitle: Text('Firebase Cloud activo (us-central1)'),
+                ),
+                const Divider(height: 1),
+              ] else if (isDev) ...[
                 ListTile(
                   leading: const Icon(Icons.dns_rounded),
                   title: const Text('Configurar servidor y base de datos'),

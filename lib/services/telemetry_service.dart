@@ -5,7 +5,7 @@ import 'package:ficha_pet/services/api_service.dart';
 
 class TelemetryService {
   static const int _maxEventsPerSession = 20;
-  static const String appVersion = '2.3.0';
+  static const String appVersion = '2.4.0';
 
   final ApiService _apiService;
   final Set<String> _sentSignatures = <String>{};

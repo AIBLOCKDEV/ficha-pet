@@ -16,6 +16,7 @@ enum ApiErrorKind {
   networkUnavailable,
   unauthorized,
   forbidden,
+  accountSuspended,
   notFound,
   conflict,
   validationError,
@@ -78,6 +79,22 @@ class ApiService {
     SecureSessionStorage? sessionStorage,
   })  : _client = client ?? http.Client(),
         _sessionStorage = sessionStorage ?? SecureSessionStorage();
+
+  bool get isFirebaseBackend => false;
+  bool get supportsPasswordReset => false;
+
+  Future<void> logoutRemote() async {}
+
+  Future<ApiResult<bool>> sendPasswordResetEmailRemote(String email) async {
+    return const ApiResult.fail(
+      ApiErrorKind.validationError,
+      'Restablecimiento por correo solo disponible en Firebase',
+    );
+  }
+
+  Future<ApiResult<AppUser?>> restoreSessionUserRemote() async {
+    return const ApiResult.ok(null);
+  }
 
   Future<String> getBaseUrl() async {
     if (!AppConfig.devMode) {
@@ -156,9 +173,16 @@ class ApiService {
         final decoded = res.body.trim().isEmpty ? <String, dynamic>{} : json.decode(res.body);
         return ApiResult.ok(parser(decoded));
       }
+      final errMsg = _extractErrorMessage(res.body);
+      var kind = _mapStatus(res.statusCode);
+      if (kind == ApiErrorKind.forbidden &&
+          errMsg != null &&
+          errMsg.toLowerCase().contains('suspendid')) {
+        kind = ApiErrorKind.accountSuspended;
+      }
       return ApiResult.fail(
-        _mapStatus(res.statusCode),
-        _extractErrorMessage(res.body) ?? 'Error del servidor (${res.statusCode})',
+        kind,
+        errMsg ?? 'Error del servidor (${res.statusCode})',
       );
     } on SocketException catch (e) {
       debugPrint('Network unavailable: $e');

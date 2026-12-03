@@ -48,6 +48,7 @@ class AuthProvider with ChangeNotifier {
   bool get isBusy => _isBusy;
   bool get isServerConnected => _isServerConnected;
   bool get needsReauth => _needsReauth;
+  bool get isFirebaseBackend => _apiService.isFirebaseBackend;
 
   void setOnAccountDeleted(Future<void> Function(String userId)? callback) {
     _onAccountDeleted = callback;
@@ -82,6 +83,31 @@ class AuthProvider with ChangeNotifier {
       final activeId = await _sessionStorage.readActiveUserId();
       final token = await _sessionStorage.readToken();
       final users = await _loadAllUsers(prefs);
+
+      if (_apiService.isFirebaseBackend) {
+        final remoteRes = await _apiService.restoreSessionUserRemote();
+        if (remoteRes.isOk && remoteRes.data != null) {
+          final remoteUser = remoteRes.data!;
+          users.removeWhere((u) => u.id == remoteUser.id);
+          users.add(remoteUser);
+          await _saveAllUsers(prefs, users);
+          await _sessionStorage.saveActiveUserId(remoteUser.id);
+          _currentUser = remoteUser;
+          _isServerConnected = true;
+          _isInitialized = true;
+          notifyListeners();
+          return;
+        } else if (remoteRes.error == ApiErrorKind.forbidden ||
+            remoteRes.error == ApiErrorKind.accountSuspended) {
+          await _sessionStorage.saveActiveUserId(null);
+          await _sessionStorage.saveToken(null);
+          _currentUser = null;
+          _isServerConnected = true;
+          _isInitialized = true;
+          notifyListeners();
+          return;
+        }
+      }
 
       if (activeId != null &&
           activeId.isNotEmpty &&
@@ -510,7 +536,17 @@ class AuthProvider with ChangeNotifier {
     }
   }
 
+  Future<void> sendPasswordReset(String email) async {
+    final res = await _apiService.sendPasswordResetEmailRemote(email);
+    if (!res.isOk) {
+      throw StateError(res.message ?? 'No se pudo enviar el correo de recuperación');
+    }
+  }
+
   Future<void> logout() async {
+    try {
+      await _apiService.logoutRemote();
+    } catch (_) {}
     await _sessionStorage.saveActiveUserId(null);
     await _sessionStorage.saveToken(null);
     _currentUser = null;

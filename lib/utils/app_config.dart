@@ -11,7 +11,13 @@ class AppConfig {
     defaultValue: '',
   );
 
+  static const bool _useLocalServerFlag = bool.fromEnvironment(
+    'USE_LOCAL_SERVER',
+    defaultValue: false,
+  );
+
   static bool get devMode => kDebugMode || _devModeFlag;
+  static bool get useFirebase => !_useLocalServerFlag;
 
   static String get defaultApiBaseUrl {
     final trimmed = _compiledApiBaseUrl.trim();

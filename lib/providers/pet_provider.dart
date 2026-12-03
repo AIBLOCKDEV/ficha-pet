@@ -353,11 +353,16 @@ class PetProvider with ChangeNotifier {
           if (syncChanged) await _storageService.saveSyncState(uid, _syncState);
           return;
         }
-        // Acceso revocado para veterinario o mascota tombstoned
-        _pets.removeWhere((p) => p.id == id);
-        _syncState.dirtyPetIds.remove(id);
-        petsChanged = true;
-        syncChanged = true;
+        final isLinkedVetPet = _isActiveUserVet &&
+            pet.ownerId.isNotEmpty &&
+            pet.ownerId != _activeUserId;
+        if (res.error == ApiErrorKind.conflict || isLinkedVetPet) {
+          // Acceso revocado para veterinario vinculado o mascota tombstoned
+          _pets.removeWhere((p) => p.id == id);
+          _syncState.dirtyPetIds.remove(id);
+          petsChanged = true;
+          syncChanged = true;
+        }
       } else if (res.isNetworkError) {
         if (syncChanged) await _storageService.saveSyncState(uid, _syncState);
         return;
@@ -1234,7 +1239,10 @@ class PetProvider with ChangeNotifier {
       } else if (res.error == ApiErrorKind.unauthorized) {
         _onUnauthorized?.call();
       } else if (res.error == ApiErrorKind.forbidden &&
-          !_isAccountSuspendedError(res)) {
+          !_isAccountSuspendedError(res) &&
+          _isActiveUserVet &&
+          petToSync.ownerId.isNotEmpty &&
+          petToSync.ownerId != _activeUserId) {
         _pets.removeWhere((p) => p.id == petToSync.id);
         _syncState.dirtyPetIds.remove(petToSync.id);
         await _storageService.savePets(uid, _pets);

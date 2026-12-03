@@ -65,7 +65,7 @@ class NotificationsScreen extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Motor de Notificaciones Push',
+                          'Notificaciones',
                           style: TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.w800,
@@ -99,24 +99,6 @@ class NotificationsScreen extends StatelessWidget {
                 runSpacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  FilledButton.icon(
-                    onPressed: () async {
-                      final count = await petProvider.triggerPushCheckNow();
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          behavior: SnackBarBehavior.floating,
-                          content: Text(
-                            count > 0
-                                ? 'Se enviaron $count notificación(es) push ahora'
-                                : 'No hay vacunas pendientes o vencidas en este momento',
-                          ),
-                        ),
-                      );
-                    },
-                    icon: const Icon(Icons.send_to_mobile_rounded, size: 18),
-                    label: const Text('Enviar / Probar Push ahora'),
-                  ),
                   for (final days in [7, 14, 30])
                     ChoiceChip(
                       label: Text('Anticipar $days d'),
@@ -176,7 +158,7 @@ class NotificationsScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Recibirás alertas push automáticas ${user?.advanceDays ?? 14} días antes de cada fecha, y cada 2 días si alguna llega a vencerse.',
+                    'Recibirás alertas automáticas ${user?.advanceDays ?? 14} días antes de cada fecha, y cada 2 días si alguna llega a vencerse.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: scheme.onSurfaceVariant),
                   ),
@@ -196,7 +178,7 @@ class NotificationsScreen extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(
-              'Historial Push Enviado (${inbox.length})',
+              'Historial de Notificaciones (${inbox.length})',
               style: TextStyle(
                 fontSize: 19,
                 fontWeight: FontWeight.w700,
@@ -227,7 +209,7 @@ class NotificationsScreen extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.all(20),
               child: Text(
-                'Aún no hay notificaciones registradas en el historial. Pulsa "Enviar / Probar Push ahora" para disparar las alertas activas.',
+                'Aún no hay notificaciones registradas en el historial.',
                 style: TextStyle(color: scheme.onSurfaceVariant),
               ),
             ),

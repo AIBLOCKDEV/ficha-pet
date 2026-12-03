@@ -15,6 +15,7 @@ import 'package:ficha_pet/providers/pet_provider.dart';
 import 'package:ficha_pet/screens/auth_screen.dart';
 import 'package:ficha_pet/screens/dashboard_screen.dart';
 import 'package:ficha_pet/screens/edit_pet_screen.dart';
+import 'package:ficha_pet/screens/notifications_screen.dart';
 import 'package:ficha_pet/screens/profile_screen.dart';
 import 'package:ficha_pet/screens/view_pet_screen.dart';
 import 'package:ficha_pet/widgets/exams_widget.dart';
@@ -157,7 +158,7 @@ void main() {
     expect(nameField.enabled, isFalse);
 
     final vaccineField = tester.widget<TextFormField>(
-      find.widgetWithText(TextFormField, 'Tipo de vacuna'),
+      find.widgetWithText(TextFormField, 'Tipo de vacuna *'),
     );
     expect(vaccineField.enabled, isTrue);
   });
@@ -740,7 +741,7 @@ void main() {
 
     expect(find.textContaining('Certificado por veterinario'), findsOneWidget);
     final vacField = tester.widget<TextFormField>(
-      find.widgetWithText(TextFormField, 'Tipo de vacuna'),
+      find.widgetWithText(TextFormField, 'Tipo de vacuna *'),
     );
     expect(vacField.enabled, isFalse);
 
@@ -1104,5 +1105,223 @@ void main() {
     await tester.tap(find.text('Cancelar'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'EditPetScreen enforces mandatory fields and allows skipping via "No la tengo" checkboxes',
+      (tester) async {
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    final api = ApiService(
+      client: MockClient((_) async => http.Response('{}', 200)),
+      sessionStorage: session,
+    );
+    final media = MediaStorageService(baseDirProvider: () async => tempDir);
+    final storage = StorageService(
+      baseDirProvider: () async => tempDir,
+      mediaStorage: media,
+    );
+    const owner = AppUser(
+      id: 'usr_owner_new',
+      name: 'Renny',
+      email: 'renny@test.com',
+      role: 'owner',
+      createdAt: '2026-12-01T10:00:00Z',
+    );
+    final auth = AuthProvider(apiService: api, sessionStorage: session);
+    final petProvider = PetProvider(
+      storageService: storage,
+      mediaStorage: media,
+      apiService: api,
+    );
+    await petProvider.setActiveUser(owner);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: auth),
+          ChangeNotifierProvider<PetProvider>.value(value: petProvider),
+        ],
+        child: const MaterialApp(
+          home: EditPetScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Fill only Name + Tipo + Sexo + Microchip and attempt to save -> blocked by mandatory fields.
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Nombre de la mascota *'),
+      'Cachorro',
+    );
+    await tester.tap(find.text('Perro'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Macho'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Macho'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('No'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('No'));
+    await tester.pumpAndSettle();
+
+    final saveBtn = find.widgetWithText(ElevatedButton, 'Guardar');
+    await tester.scrollUntilVisible(
+      saveBtn,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(saveBtn);
+    await tester.pumpAndSettle();
+
+    expect(petProvider.pets, isEmpty);
+    expect(find.text('Revisa los campos marcados en rojo'), findsOneWidget);
+
+    // Tick all 6 "No la tengo" checkboxes to skip unavailable info.
+    for (final key in const [
+      ValueKey('skip_birthday'),
+      ValueKey('skip_weight'),
+      ValueKey('skip_breed'),
+      ValueKey('skip_vaccine'),
+      ValueKey('skip_deworming'),
+      ValueKey('skip_emergency'),
+    ]) {
+      final cb = find.byKey(key);
+      await tester.ensureVisible(cb);
+      await tester.pumpAndSettle();
+      await tester.tap(cb);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.scrollUntilVisible(
+      saveBtn,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(saveBtn);
+    await tester.pumpAndSettle();
+
+    expect(petProvider.pets.length, 1);
+    expect(petProvider.pets.first.name, 'Cachorro');
+    expect(petProvider.pets.first.birthday, '');
+  });
+
+  testWidgets(
+      'Production UI cleanup: Dashboard menu, ProfileScreen, and NotificationsScreen hide JSON/sync/push test UI',
+      (tester) async {
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    await session.saveToken('tok_owner_ui');
+    const owner = AppUser(
+      id: 'usr_owner_ui',
+      name: 'Renny',
+      email: 'renny@test.com',
+      role: 'owner',
+      createdAt: '2026-12-01T10:00:00Z',
+    );
+    final api = ApiService(
+      client: MockClient((req) async {
+        if (req.url.path.endsWith('/auth/login')) {
+          return http.Response(
+            json.encode({'token': 'tok_owner_ui', 'user': owner.toJson()}),
+            200,
+          );
+        }
+        return http.Response(
+          json.encode({
+            'pets': [],
+            'activePetIds': [],
+            'deletedIds': [],
+            'messages': [],
+          }),
+          200,
+        );
+      }),
+      sessionStorage: session,
+    );
+    final media = MediaStorageService(baseDirProvider: () async => tempDir);
+    final storage = StorageService(
+      baseDirProvider: () async => tempDir,
+      mediaStorage: media,
+    );
+    final auth = AuthProvider(apiService: api, sessionStorage: session);
+    await auth.login(email: 'renny@test.com', password: 'Password123');
+    final petProvider = PetProvider(
+      storageService: storage,
+      mediaStorage: media,
+      apiService: api,
+    );
+    await petProvider.setActiveUser(owner);
+
+    // 1. Dashboard 3-dots menu: ONLY "Cerrar sesión"
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: auth),
+          ChangeNotifierProvider<PetProvider>.value(value: petProvider),
+        ],
+        child: const MaterialApp(
+          home: DashboardScreen(showDevControls: false),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.more_vert_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('Cerrar sesión'), findsOneWidget);
+    expect(find.textContaining('JSON'), findsNothing);
+    expect(find.textContaining('Rocky'), findsNothing);
+
+    // 2. ProfileScreen: no JSON export, no cloud sync tile
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: auth),
+          ChangeNotifierProvider<PetProvider>.value(value: petProvider),
+        ],
+        child: MaterialApp(
+          key: UniqueKey(),
+          home: const Scaffold(body: ProfileScreen(showDevControls: false)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.text('Cuenta y Privacidad'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('JSON'), findsNothing);
+    expect(find.textContaining('Sincronización en la nube'), findsNothing);
+    expect(find.text('Cuenta y Privacidad'), findsOneWidget);
+
+    // 3. NotificationsScreen: title "Notificaciones", no "Motor de", no "Push", no test button
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: auth),
+          ChangeNotifierProvider<PetProvider>.value(value: petProvider),
+        ],
+        child: MaterialApp(
+          key: UniqueKey(),
+          home: const Scaffold(body: NotificationsScreen()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Notificaciones'), findsOneWidget);
+    expect(find.textContaining('Motor de'), findsNothing);
+    expect(find.textContaining('Push'), findsNothing);
+    expect(find.textContaining('push'), findsNothing);
+    expect(find.textContaining('Probar'), findsNothing);
   });
 }

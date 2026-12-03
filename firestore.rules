@@ -408,7 +408,7 @@ service cloud.firestore {
     // 4. Share codes (for QR / code linking by vets)
     match /share_codes/{code} {
       allow get: if isAdmin() ||
-        (isActiveUser() && (resource.data.ownerId == request.auth.uid || isVet()));
+        (isActiveUser() && (resource == null || resource.data.ownerId == request.auth.uid || isVet()));
       allow list: if isAdmin();
 
       allow create: if isActiveUser() &&
@@ -435,7 +435,14 @@ service cloud.firestore {
 
     // 4. Pets and subcollections
     match /pets/{petId} {
-      allow get, list: if isAdmin() || (
+      allow get: if isAdmin() || (
+        isActiveUser() && (
+          resource == null ||
+          resource.data.ownerId == request.auth.uid ||
+          request.auth.uid in resource.data.linkedVetIds
+        )
+      );
+      allow list: if isAdmin() || (
         isActiveUser() && (
           resource.data.ownerId == request.auth.uid ||
           request.auth.uid in resource.data.linkedVetIds

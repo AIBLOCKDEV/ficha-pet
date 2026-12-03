@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:ficha_pet/providers/auth_provider.dart';
 import 'package:ficha_pet/providers/pet_provider.dart';
@@ -332,7 +331,7 @@ class ProfileScreen extends StatelessWidget {
         ),
         const SizedBox(height: 20),
         Text(
-          'Cuenta, Respaldo y Privacidad',
+          'Cuenta y Privacidad',
           style: TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w700,
@@ -343,14 +342,7 @@ class ProfileScreen extends StatelessWidget {
         Card(
           child: Column(
             children: [
-              if (auth.isFirebaseBackend) ...[
-                const ListTile(
-                  leading: Icon(Icons.cloud_done_rounded),
-                  title: Text('Sincronización en la nube'),
-                  subtitle: Text('Firebase Cloud activo (us-central1)'),
-                ),
-                const Divider(height: 1),
-              ] else if (isDev) ...[
+              if (isDev && !auth.isFirebaseBackend) ...[
                 ListTile(
                   leading: const Icon(Icons.dns_rounded),
                   title: const Text('Configurar servidor y base de datos'),
@@ -362,25 +354,6 @@ class ProfileScreen extends StatelessWidget {
                 ),
                 const Divider(height: 1),
               ],
-              ListTile(
-                leading: const Icon(Icons.download_rounded),
-                title: const Text('Exportar respaldo JSON de mis mascotas'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () async {
-                  final jsonStr = await petProvider.exportBackupJsonAsync();
-                  await Clipboard.setData(ClipboardData(text: jsonStr));
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        behavior: SnackBarBehavior.floating,
-                        content:
-                            Text('Respaldo JSON copiado al portapapeles'),
-                      ),
-                    );
-                  }
-                },
-              ),
-              const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.support_agent_rounded),
                 title: const Text('Soporte y Sugerencias'),

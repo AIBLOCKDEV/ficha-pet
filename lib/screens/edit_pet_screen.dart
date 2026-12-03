@@ -44,6 +44,13 @@ class _EditPetScreenState extends State<EditPetScreen> {
   String _vaccineCardLocalPath = '';
   bool _isSaving = false;
 
+  bool _noBirthday = false;
+  bool _noWeight = false;
+  bool _noBreed = false;
+  bool _noVaccine = false;
+  bool _noDeworming = false;
+  bool _noEmergency = false;
+
   Pet? _currentPet;
 
   bool get _isEditing => widget.petId != null;
@@ -86,6 +93,19 @@ class _EditPetScreenState extends State<EditPetScreen> {
     _emergencyNameController.text = pet.emergencyContact.name;
     _emergencyPhoneController.text = pet.emergencyContact.phone;
     _emergencyAddressController.text = pet.emergencyContact.address;
+
+    _noBirthday = pet.birthday.trim().isEmpty;
+    _noWeight = pet.weight.trim().isEmpty;
+    _noBreed = pet.breed.trim().isEmpty;
+    _noVaccine = pet.lastVaccineDate.trim().isEmpty &&
+        pet.nextVaccineDate.trim().isEmpty &&
+        pet.vaccineType.trim().isEmpty;
+    _noDeworming = pet.lastDewormingDate.trim().isEmpty &&
+        pet.nextDewormingDate.trim().isEmpty &&
+        pet.dewormingProduct.trim().isEmpty;
+    _noEmergency = pet.emergencyContact.name.trim().isEmpty &&
+        pet.emergencyContact.phone.trim().isEmpty &&
+        pet.emergencyContact.address.trim().isEmpty;
   }
 
   /// Propone la próxima fecha sumando [days] a la última.
@@ -366,42 +386,83 @@ class _EditPetScreenState extends State<EditPetScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(
-                          child: _buildDateField(
-                            controller: _birthdayController,
-                            label: 'Nacimiento',
-                            enabled: !_isLinkedVetEdit,
-                            onTap: () => _pickDate(
-                              _birthdayController,
-                              firstDate: DateTime(1990),
-                              lastDate: now,
-                            ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _buildDateField(
+                                controller: _birthdayController,
+                                label: 'Nacimiento *',
+                                enabled: !_isLinkedVetEdit && !_noBirthday,
+                                onTap: () => _pickDate(
+                                  _birthdayController,
+                                  firstDate: DateTime(1990),
+                                  lastDate: now,
+                                ),
+                                validator: (value) {
+                                  if (_isLinkedVetEdit || _noBirthday) {
+                                    return null;
+                                  }
+                                  if (value == null || value.trim().isEmpty) {
+                                    return 'Obligatorio o marca "No la tengo"';
+                                  }
+                                  return null;
+                                },
+                              ),
+                              if (!_isLinkedVetEdit)
+                                _buildSkipCheckbox(
+                                  key: const ValueKey('skip_birthday'),
+                                  label: 'No la tengo',
+                                  value: _noBirthday,
+                                  onChanged: (v) => setState(() {
+                                    _noBirthday = v;
+                                    if (v) _birthdayController.clear();
+                                  }),
+                                ),
+                            ],
                           ),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
-                          child: TextFormField(
-                            controller: _weightController,
-                            decoration: const InputDecoration(
-                              labelText: 'Peso (kg)',
-                              suffixText: 'kg',
-                            ),
-                            keyboardType: const TextInputType.numberWithOptions(
-                                decimal: true),
-                            inputFormatters: [
-                              FilteringTextInputFormatter.allow(
-                                  RegExp(r'[0-9.,]')),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              TextFormField(
+                                controller: _weightController,
+                                enabled: !_noWeight,
+                                decoration: const InputDecoration(
+                                  labelText: 'Peso (kg) *',
+                                  suffixText: 'kg',
+                                ),
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                        decimal: true),
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.allow(
+                                      RegExp(r'[0-9.,]')),
+                                ],
+                                validator: (value) {
+                                  if (_noWeight) return null;
+                                  if (value == null || value.trim().isEmpty) {
+                                    return 'Obligatorio o marca "No la tengo"';
+                                  }
+                                  final w = double.tryParse(
+                                      value.trim().replaceAll(',', '.'));
+                                  if (w == null || w <= 0 || w > 200) {
+                                    return 'Peso no válido';
+                                  }
+                                  return null;
+                                },
+                              ),
+                              _buildSkipCheckbox(
+                                key: const ValueKey('skip_weight'),
+                                label: 'No la tengo',
+                                value: _noWeight,
+                                onChanged: (v) => setState(() {
+                                  _noWeight = v;
+                                  if (v) _weightController.clear();
+                                }),
+                              ),
                             ],
-                            validator: (value) {
-                              if (value == null || value.trim().isEmpty) {
-                                return null;
-                              }
-                              final w = double.tryParse(
-                                  value.trim().replaceAll(',', '.'));
-                              if (w == null || w <= 0 || w > 200) {
-                                return 'Peso no válido';
-                              }
-                              return null;
-                            },
                           ),
                         ),
                       ],
@@ -420,10 +481,27 @@ class _EditPetScreenState extends State<EditPetScreen> {
                     const SizedBox(height: 16),
                     TextFormField(
                       controller: _breedController,
-                      enabled: !_isLinkedVetEdit,
+                      enabled: !_isLinkedVetEdit && !_noBreed,
                       textCapitalization: TextCapitalization.words,
-                      decoration: const InputDecoration(labelText: 'Raza'),
+                      decoration: const InputDecoration(labelText: 'Raza *'),
+                      validator: (value) {
+                        if (_isLinkedVetEdit || _noBreed) return null;
+                        if (value == null || value.trim().isEmpty) {
+                          return 'Ingresa la raza o marca "No la tengo"';
+                        }
+                        return null;
+                      },
                     ),
+                    if (!_isLinkedVetEdit)
+                      _buildSkipCheckbox(
+                        key: const ValueKey('skip_breed'),
+                        label: 'No la tengo',
+                        value: _noBreed,
+                        onChanged: (v) => setState(() {
+                          _noBreed = v;
+                          if (v) _breedController.clear();
+                        }),
+                      ),
                     const SizedBox(height: 16),
                     _buildSelector(
                       title: 'Microchip *',
@@ -440,12 +518,28 @@ class _EditPetScreenState extends State<EditPetScreen> {
                     _buildSectionTitle('Vacunación'),
                     if (vaccineLocked)
                       _buildVetLockBanner(locks.vaccineVetName)
-                    else
-                      const SizedBox(height: 16),
+                    else ...[
+                      _buildSkipCheckbox(
+                        key: const ValueKey('skip_vaccine'),
+                        label: 'No la tengo (recién nacido o extraviada)',
+                        value: _noVaccine,
+                        onChanged: (v) => setState(() {
+                          _noVaccine = v;
+                          if (v) {
+                            _lastVaccineDateController.clear();
+                            _nextVaccineDateController.clear();
+                            _vaccineTypeController.clear();
+                            _vaccineCardBase64 = '';
+                            _vaccineCardLocalPath = '';
+                          }
+                        }),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     _buildDateField(
                       controller: _lastVaccineDateController,
-                      label: 'Fecha de última vacuna',
-                      enabled: !vaccineLocked,
+                      label: 'Fecha de última vacuna *',
+                      enabled: !vaccineLocked && !_noVaccine,
                       onTap: () => _pickDate(
                         _lastVaccineDateController,
                         firstDate: DateTime(2000),
@@ -455,42 +549,77 @@ class _EditPetScreenState extends State<EditPetScreen> {
                             _nextVaccineDateController,
                             365),
                       ),
+                      validator: (value) {
+                        if (vaccineLocked || _noVaccine) return null;
+                        if (value == null || value.trim().isEmpty) {
+                          return 'Obligatorio o marca "No la tengo"';
+                        }
+                        return null;
+                      },
                     ),
                     const SizedBox(height: 16),
                     _buildDateField(
                       controller: _nextVaccineDateController,
-                      label: 'Fecha de próxima vacuna',
+                      label: 'Fecha de próxima vacuna *',
                       helper: 'Se propone 1 año después; puedes cambiarla',
-                      enabled: !vaccineLocked,
+                      enabled: !vaccineLocked && !_noVaccine,
                       onTap: () => _pickDate(
                         _nextVaccineDateController,
                         firstDate: DateTime(2000),
                         lastDate: DateTime(now.year + 5),
                       ),
+                      validator: (value) {
+                        if (vaccineLocked || _noVaccine) return null;
+                        if (value == null || value.trim().isEmpty) {
+                          return 'Obligatorio o marca "No la tengo"';
+                        }
+                        return null;
+                      },
                     ),
                     const SizedBox(height: 16),
                     TextFormField(
                       controller: _vaccineTypeController,
-                      enabled: !vaccineLocked,
+                      enabled: !vaccineLocked && !_noVaccine,
                       decoration:
-                          const InputDecoration(labelText: 'Tipo de vacuna'),
+                          const InputDecoration(labelText: 'Tipo de vacuna *'),
+                      validator: (value) {
+                        if (vaccineLocked || _noVaccine) return null;
+                        if (value == null || value.trim().isEmpty) {
+                          return 'Ingresa el tipo de vacuna o marca "No la tengo"';
+                        }
+                        return null;
+                      },
                     ),
                     const SizedBox(height: 16),
                     const Text('Carnet de vacunación',
                         style: TextStyle(fontWeight: FontWeight.w500)),
                     const SizedBox(height: 8),
-                    _buildVaccineCard(enabled: !vaccineLocked),
+                    _buildVaccineCard(enabled: !vaccineLocked && !_noVaccine),
                     const SizedBox(height: 24),
 
                     _buildSectionTitle('Desparasitación'),
                     if (dewormingLocked)
                       _buildVetLockBanner(locks.dewormingVetName)
-                    else
-                      const SizedBox(height: 16),
+                    else ...[
+                      _buildSkipCheckbox(
+                        key: const ValueKey('skip_deworming'),
+                        label: 'No la tengo (recién nacido o extraviada)',
+                        value: _noDeworming,
+                        onChanged: (v) => setState(() {
+                          _noDeworming = v;
+                          if (v) {
+                            _lastDewormingDateController.clear();
+                            _nextDewormingDateController.clear();
+                            _dewormingProductController.clear();
+                          }
+                        }),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     _buildDateField(
                       controller: _lastDewormingDateController,
-                      label: 'Fecha de última desparasitación',
-                      enabled: !dewormingLocked,
+                      label: 'Fecha de última desparasitación *',
+                      enabled: !dewormingLocked && !_noDeworming,
                       onTap: () => _pickDate(
                         _lastDewormingDateController,
                         firstDate: DateTime(2000),
@@ -500,48 +629,94 @@ class _EditPetScreenState extends State<EditPetScreen> {
                             _nextDewormingDateController,
                             180),
                       ),
+                      validator: (value) {
+                        if (dewormingLocked || _noDeworming) return null;
+                        if (value == null || value.trim().isEmpty) {
+                          return 'Obligatorio o marca "No la tengo"';
+                        }
+                        return null;
+                      },
                     ),
                     const SizedBox(height: 16),
                     _buildDateField(
                       controller: _nextDewormingDateController,
-                      label: 'Fecha de próxima desparasitación',
+                      label: 'Fecha de próxima desparasitación *',
                       helper: 'Se propone 6 meses después; puedes cambiarla',
-                      enabled: !dewormingLocked,
+                      enabled: !dewormingLocked && !_noDeworming,
                       onTap: () => _pickDate(
                         _nextDewormingDateController,
                         firstDate: DateTime(2000),
                         lastDate: DateTime(now.year + 5),
                       ),
+                      validator: (value) {
+                        if (dewormingLocked || _noDeworming) return null;
+                        if (value == null || value.trim().isEmpty) {
+                          return 'Obligatorio o marca "No la tengo"';
+                        }
+                        return null;
+                      },
                     ),
                     const SizedBox(height: 16),
                     TextFormField(
                       controller: _dewormingProductController,
-                      enabled: !dewormingLocked,
+                      enabled: !dewormingLocked && !_noDeworming,
                       decoration: const InputDecoration(
-                          labelText: 'Producto de desparasitación'),
+                          labelText: 'Producto de desparasitación *'),
+                      validator: (value) {
+                        if (dewormingLocked || _noDeworming) return null;
+                        if (value == null || value.trim().isEmpty) {
+                          return 'Ingresa el producto o marca "No la tengo"';
+                        }
+                        return null;
+                      },
                     ),
                     const SizedBox(height: 24),
 
                     _buildSectionTitle('Contacto de Emergencia'),
-                    const SizedBox(height: 16),
+                    if (!_isLinkedVetEdit)
+                      _buildSkipCheckbox(
+                        key: const ValueKey('skip_emergency'),
+                        label: 'No la tengo',
+                        value: _noEmergency,
+                        onChanged: (v) => setState(() {
+                          _noEmergency = v;
+                          if (v) {
+                            _emergencyNameController.clear();
+                            _emergencyPhoneController.clear();
+                            _emergencyAddressController.clear();
+                          }
+                        }),
+                      ),
+                    const SizedBox(height: 8),
                     TextFormField(
                       controller: _emergencyNameController,
-                      enabled: !_isLinkedVetEdit,
+                      enabled: !_isLinkedVetEdit && !_noEmergency,
                       textCapitalization: TextCapitalization.words,
-                      decoration: const InputDecoration(labelText: 'Nombre'),
+                      decoration: const InputDecoration(labelText: 'Nombre *'),
+                      validator: (value) {
+                        if (_isLinkedVetEdit || _noEmergency) return null;
+                        if (value == null || value.trim().isEmpty) {
+                          return 'Ingresa el nombre o marca "No la tengo"';
+                        }
+                        return null;
+                      },
                     ),
                     const SizedBox(height: 16),
                     TextFormField(
                       controller: _emergencyPhoneController,
-                      enabled: !_isLinkedVetEdit,
-                      decoration: const InputDecoration(labelText: 'Teléfono'),
+                      enabled: !_isLinkedVetEdit && !_noEmergency,
+                      decoration:
+                          const InputDecoration(labelText: 'Teléfono *'),
                       keyboardType: TextInputType.phone,
                       inputFormatters: [
                         FilteringTextInputFormatter.allow(
                             RegExp(r'[0-9+\-\s()]')),
                       ],
                       validator: (value) {
-                        if (value == null || value.trim().isEmpty) return null;
+                        if (_isLinkedVetEdit || _noEmergency) return null;
+                        if (value == null || value.trim().isEmpty) {
+                          return 'Ingresa el teléfono o marca "No la tengo"';
+                        }
                         final digits = value.replaceAll(RegExp(r'\D'), '');
                         if (digits.length < 7) return 'Teléfono no válido';
                         return null;
@@ -550,9 +725,17 @@ class _EditPetScreenState extends State<EditPetScreen> {
                     const SizedBox(height: 16),
                     TextFormField(
                       controller: _emergencyAddressController,
-                      enabled: !_isLinkedVetEdit,
-                      decoration: const InputDecoration(labelText: 'Dirección'),
+                      enabled: !_isLinkedVetEdit && !_noEmergency,
+                      decoration:
+                          const InputDecoration(labelText: 'Dirección *'),
                       maxLines: 2,
+                      validator: (value) {
+                        if (_isLinkedVetEdit || _noEmergency) return null;
+                        if (value == null || value.trim().isEmpty) {
+                          return 'Ingresa la dirección o marca "No la tengo"';
+                        }
+                        return null;
+                      },
                     ),
                     const SizedBox(height: 32),
 
@@ -699,18 +882,46 @@ class _EditPetScreenState extends State<EditPetScreen> {
     );
   }
 
+  Widget _buildSkipCheckbox({
+    Key? key,
+    required String label,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return CheckboxListTile(
+      key: key,
+      value: value,
+      onChanged: (v) => onChanged(v ?? false),
+      title: Text(
+        label,
+        style: TextStyle(
+          fontSize: 13,
+          color: scheme.onSurfaceVariant,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+      controlAffinity: ListTileControlAffinity.leading,
+      dense: true,
+      visualDensity: VisualDensity.compact,
+      contentPadding: EdgeInsets.zero,
+    );
+  }
+
   Widget _buildDateField({
     required TextEditingController controller,
     required String label,
     required VoidCallback onTap,
     String? helper,
     bool enabled = true,
+    FormFieldValidator<String>? validator,
   }) {
     return TextFormField(
       controller: controller,
       readOnly: true,
       enabled: enabled,
       onTap: enabled ? onTap : null,
+      validator: validator,
       decoration: InputDecoration(
         labelText: label,
         helperText: helper,

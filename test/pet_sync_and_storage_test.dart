@@ -693,4 +693,37 @@ void main() {
     expect(provider.pendingSyncCount, 1);
     provider.dispose();
   });
+
+  test('Owner pet is NEVER silently deleted when remote returns generic 403 permission-denied', () async {
+    SharedPreferences.setMockInitialValues({});
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    await session.saveToken('tok_owner_2');
+
+    final client = MockClient((req) async {
+      return http.Response(
+        json.encode({'error': 'No tienes permisos para realizar esta acción'}),
+        403,
+      );
+    });
+    final api = ApiService(client: client, sessionStorage: session);
+    final media = MediaStorageService(baseDirProvider: () async => tempDir);
+    final storage = StorageService(baseDirProvider: () async => tempDir, mediaStorage: media);
+    final provider = PetProvider(storageService: storage, mediaStorage: media, apiService: api);
+
+    await provider.setActiveUser(AppUser(
+      id: 'usr_owner_new',
+      name: 'Renny',
+      email: 'renny@test.com',
+      role: 'owner',
+      createdAt: DateTime.now().toIso8601String(),
+    ));
+    await provider.addPet(_makePet(name: 'Max'));
+    expect(provider.pets.map((p) => p.name), ['Max']);
+    expect(provider.pendingSyncCount, 1);
+
+    await provider.syncNow();
+    expect(provider.pets.map((p) => p.name), ['Max']);
+    expect(provider.pendingSyncCount, 1);
+    provider.dispose();
+  });
 }

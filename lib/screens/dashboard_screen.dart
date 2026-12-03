@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:ficha_pet/providers/auth_provider.dart';
 import 'package:ficha_pet/providers/pet_provider.dart';
@@ -9,7 +8,6 @@ import 'package:ficha_pet/screens/profile_screen.dart';
 import 'package:ficha_pet/screens/qr_scanner_screen.dart';
 import 'package:ficha_pet/screens/view_pet_screen.dart';
 import 'package:ficha_pet/models/pet.dart';
-import 'package:ficha_pet/utils/app_config.dart';
 import 'package:ficha_pet/utils/app_theme.dart';
 import 'package:ficha_pet/widgets/pet_card.dart';
 import 'package:ficha_pet/widgets/pin_observation_dialog.dart';
@@ -27,8 +25,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String _query = '';
   String _clinicalFilter = 'all';
   int _selectedTab = 0;
-
-  bool get _isDev => widget.showDevControls ?? AppConfig.devMode;
 
   void _openPet(int? id) {
     if (id == null) return;
@@ -241,7 +237,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 },
               ),
               IconButton(
-                tooltip: 'Centro de Notificaciones Push',
+                tooltip: 'Notificaciones',
                 onPressed: () => setState(() => _selectedTab = 1),
                 icon: Badge(
                   isLabelVisible:
@@ -253,34 +249,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
               ),
               PopupMenuButton<String>(
-                tooltip: 'Opciones y respaldo',
+                tooltip: 'Opciones',
                 icon: const Icon(Icons.more_vert_rounded),
                 onSelected: (value) => _handleMenuAction(context, value),
-                itemBuilder: (context) => [
-                  if (_isDev)
-                    const PopupMenuItem(
-                      value: 'sample',
-                      child: ListTile(
-                        leading: Icon(Icons.auto_awesome_rounded),
-                        title: Text('Cargar mascota de ejemplo (Rocky)'),
-                      ),
-                    ),
-                  const PopupMenuItem(
-                    value: 'export',
-                    child: ListTile(
-                      leading: Icon(Icons.download_rounded),
-                      title: Text('Exportar respaldo JSON'),
-                    ),
-                  ),
-                  const PopupMenuItem(
-                    value: 'import',
-                    child: ListTile(
-                      leading: Icon(Icons.upload_rounded),
-                      title: Text('Importar respaldo JSON'),
-                    ),
-                  ),
-                  const PopupMenuDivider(),
-                  const PopupMenuItem(
+                itemBuilder: (context) => const [
+                  PopupMenuItem(
                     value: 'logout',
                     child: ListTile(
                       leading: Icon(Icons.logout_rounded),
@@ -557,76 +530,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Future<void> _handleMenuAction(BuildContext context, String action) async {
-    final provider = Provider.of<PetProvider>(context, listen: false);
     final auth = Provider.of<AuthProvider>(context, listen: false);
-    switch (action) {
-      case 'sample':
-        await provider.addSamplePet();
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              behavior: SnackBarBehavior.floating,
-              content: Text('Se cargó la mascota de ejemplo "Rocky"'),
-            ),
-          );
-        }
-      case 'export':
-        final jsonStr = await provider.exportBackupJsonAsync();
-        if (!context.mounted) return;
-        showDialog(
-          context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: const Text('Exportar respaldo JSON'),
-            content: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 500, maxHeight: 360),
-              child: SingleChildScrollView(
-                child: SelectableText(
-                  jsonStr,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-                ),
-              ),
-            ),
-            actions: [
-              TextButton.icon(
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: jsonStr));
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                        content: Text('JSON copiado al portapapeles')),
-                  );
-                },
-                icon: const Icon(Icons.copy_rounded, size: 18),
-                label: const Text('Copiar JSON'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('Cerrar'),
-              ),
-            ],
-          ),
-        );
-      case 'import':
-        final rawJson = await showDialog<String>(
-          context: context,
-          builder: (_) => const _ImportJsonDialog(),
-        );
-        if (rawJson == null || rawJson.isEmpty || !context.mounted) return;
-        try {
-          final count = await provider.importBackupJson(rawJson);
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Se importaron $count mascota(s)')),
-            );
-          }
-        } catch (e) {
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Error al importar JSON: $e')),
-            );
-          }
-        }
-      case 'logout':
-        await auth.logout();
+    if (action == 'logout') {
+      await auth.logout();
     }
   }
 
@@ -786,52 +692,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _ImportJsonDialog extends StatefulWidget {
-  const _ImportJsonDialog();
-
-  @override
-  State<_ImportJsonDialog> createState() => _ImportJsonDialogState();
-}
-
-class _ImportJsonDialogState extends State<_ImportJsonDialog> {
-  final _controller = TextEditingController();
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Importar respaldo JSON'),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 500),
-        child: TextField(
-          controller: _controller,
-          minLines: 5,
-          maxLines: 12,
-          decoration: const InputDecoration(
-            hintText:
-                'Pega aquí el contenido de Ficha Pet.json o tu respaldo...',
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancelar'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, _controller.text.trim()),
-          child: const Text('Importar'),
-        ),
-      ],
     );
   }
 }

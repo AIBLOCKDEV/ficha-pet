@@ -52,5 +52,6 @@ ios/Runner/GeneratedPluginRegistrant.*
 /server/data/*.json
 /server/data/*.sqlite*
 /server/data/.dev_jwt_secret
+/server/data/.dev_admin_credentials
 /server/.env
 /server/node_modules/

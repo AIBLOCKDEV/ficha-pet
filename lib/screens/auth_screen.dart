@@ -313,7 +313,7 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                     const SizedBox(height: 18),
                     Text(
-                      'Ficha Pet',
+                      'FiPet',
                       style: TextStyle(
                         fontSize: 30,
                         fontWeight: FontWeight.w800,
@@ -686,7 +686,7 @@ class _SocialOnboardingDialogState extends State<_SocialOnboardingDialog> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'Conectaste con $providerLabel${widget.pending.email.isNotEmpty ? ' (${widget.pending.email})' : ''}. Elige cómo usarás Ficha Pet:',
+                'Conectaste con $providerLabel${widget.pending.email.isNotEmpty ? ' (${widget.pending.email})' : ''}. Elige cómo usarás FiPet:',
                 style: TextStyle(
                   fontSize: 13,
                   color: scheme.onSurfaceVariant,

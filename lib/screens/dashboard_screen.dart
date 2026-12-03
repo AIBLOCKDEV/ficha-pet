@@ -187,7 +187,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'Ficha Pet',
+                        'FiPet',
                         style: TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w800,

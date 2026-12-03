@@ -734,7 +734,7 @@ class ViewPetScreen extends StatelessWidget {
           children: [
             Icon(Icons.qr_code_2_rounded),
             SizedBox(width: 10),
-            Expanded(child: Text('QR Clínico Ficha Pet')),
+            Expanded(child: Text('QR Clínico FiPet')),
           ],
         ),
         content: SizedBox(
@@ -763,7 +763,7 @@ class ViewPetScreen extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               Text(
-                'Tu veterinario puede escanear este QR desde su app Ficha Pet (o ingresar el código ${pet.shareCode}) para ver y actualizar la historia clínica en sincronización bidireccional.',
+                'Tu veterinario puede escanear este QR desde su app FiPet (o ingresar el código ${pet.shareCode}) para ver y actualizar la historia clínica en sincronización bidireccional.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 12,

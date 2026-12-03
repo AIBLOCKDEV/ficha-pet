@@ -90,7 +90,7 @@ class PDFService {
             pw.Header(
               level: 0,
               child: pw.Text(
-                'Ficha Pet - ${safePetName.isNotEmpty ? safePetName : "Mascota"}',
+                'FiPet - ${safePetName.isNotEmpty ? safePetName : "Mascota"}',
                 style: const pw.TextStyle(
                   fontSize: 24,
                   fontWeight: pw.FontWeight.bold,
@@ -213,7 +213,7 @@ class PDFService {
     final pdf = pw.Document(theme: unicodeTheme);
     final safePetName = pdfSafeText(pet.name);
     final clinicTitle = pdfSafeText(
-      rx.clinicName.isNotEmpty ? rx.clinicName : 'Ficha Pet · Récipe Veterinario',
+      rx.clinicName.isNotEmpty ? rx.clinicName : 'FiPet · Récipe Veterinario',
     );
     final vetTitle = pdfSafeText(
       rx.vetName.isNotEmpty ? rx.vetName : 'Médico Veterinario',

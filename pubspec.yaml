@@ -4,7 +4,7 @@ description: >-
   carnet de vacunación, escáner QR veterinario, exportación PDF offline y
   recordatorios locales de salud.
 publish_to: 'none'
-version: 2.5.0+6
+version: 2.5.0+7
 
 environment:
   sdk: '>=3.3.0 <4.0.0'

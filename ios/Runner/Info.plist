@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Ficha Pet</string>
+	<string>FiPet</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -51,13 +51,13 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Ficha Pet necesita acceso a tu red local cuando utilizas un servidor local de sincronización en Wi-Fi.</string>
+	<string>FiPet necesita acceso a tu red local cuando utilizas un servidor local de sincronización en Wi-Fi.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Ficha Pet necesita acceso a la cámara para fotografiar a tu mascota, su carnet de vacunación y escanear códigos QR clínicos.</string>
+	<string>FiPet necesita acceso a la cámara para fotografiar a tu mascota, su carnet de vacunación y escanear códigos QR clínicos.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Ficha Pet necesita permiso para guardar imágenes o documentos generados de tu mascota.</string>
+	<string>FiPet necesita permiso para guardar imágenes o documentos generados de tu mascota.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Ficha Pet necesita acceso a tu galería para adjuntar fotos de tu mascota, carnet de vacunas y exámenes médicos.</string>
+	<string>FiPet necesita acceso a tu galería para adjuntar fotos de tu mascota, carnet de vacunas y exámenes médicos.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

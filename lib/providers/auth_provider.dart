@@ -338,7 +338,7 @@ class AuthProvider with ChangeNotifier {
       password: 'Vet123456',
       phone: '+56 9 8880 1122',
       role: 'vet',
-      clinicName: 'Clínica Veterinaria Ficha Pet',
+      clinicName: 'Clínica Veterinaria FiPet',
     );
   }
 

@@ -102,7 +102,7 @@ class _FeedbackSupportScreenState extends State<FeedbackSupportScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           behavior: SnackBarBehavior.floating,
-          content: Text('¡Gracias! Tu solicitud se envió al equipo de Ficha Pet.'),
+          content: Text('¡Gracias! Tu solicitud se envió al equipo de FiPet.'),
         ),
       );
       return;
@@ -372,7 +372,7 @@ class _FeedbackSupportScreenState extends State<FeedbackSupportScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Respuesta del equipo Ficha Pet',
+                      'Respuesta del equipo FiPet',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,

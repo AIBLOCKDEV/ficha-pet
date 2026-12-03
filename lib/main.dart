@@ -75,7 +75,7 @@ class MyApp extends StatelessWidget {
       child: Consumer<AuthProvider>(
         builder: (context, auth, _) {
           return MaterialApp(
-            title: 'Ficha Pet',
+            title: 'FiPet',
             debugShowCheckedModeBanner: false,
             theme: AppTheme.buildTheme(
               seedIndex: auth.themeSeedIndex,

@@ -173,90 +173,140 @@ service cloud.firestore {
         isStrLen(data.updatedAt, 0, 64);
     }
 
-    function requiredPetFields() {
-      return [
-        'id', 'ownerId', 'linkedVetIds', 'shareCode',
-        'name', 'type', 'birthday', 'weight', 'gender', 'breed', 'chip',
-        'lastVaccineDate', 'nextVaccineDate', 'vaccineType',
-        'lastDewormingDate', 'nextDewormingDate', 'dewormingProduct',
-        'ownerMedicalHistory', 'vetMedicalHistory', 'weightHistory',
-        'files', 'vetExamsMeta', 'emergencyContact', 'prescriptions',
-        'clinicalLocks', 'ownerUpdatedAt', 'clinicalUpdatedAt', 'updatedAt'
-      ];
-    }
-
-    function allowedPetFields() {
-      return [
-        'id', 'ownerId', 'linkedVetIds', 'shareCode', 'lastLinkCode',
-        'name', 'type', 'birthday', 'weight', 'gender', 'breed', 'chip',
-        'lastVaccineDate', 'nextVaccineDate', 'vaccineType',
-        'lastDewormingDate', 'nextDewormingDate', 'dewormingProduct',
-        'ownerMedicalHistory', 'vetMedicalHistory', 'weightHistory',
-        'files', 'vetExamsMeta', 'emergencyContact', 'prescriptions',
-        'clinicalLocks', 'ownerUpdatedAt', 'clinicalUpdatedAt', 'updatedAt'
-      ];
-    }
-
-    function isValidPetFiles(files) {
-      return files is map &&
-        hasExactKeys(files, ['petImage', 'vaccineCard', 'ownerExamsMeta']) &&
-        isStrLen(files.petImage, 0, 250000) &&
-        isStrLen(files.vaccineCard, 0, 250000) &&
-        isListMax(files.ownerExamsMeta, 25);
-    }
-
-    function isValidEmergencyContact(ec) {
-      return ec is map &&
-        ec.keys().hasOnly(['name', 'phone', 'address']) &&
-        (!('name' in ec) || isStrLen(ec.name, 0, 120)) &&
-        (!('phone' in ec) || isStrLen(ec.phone, 0, 40)) &&
-        (!('address' in ec) || isStrLen(ec.address, 0, 200));
-    }
-
-    function isValidClinicalLocks(locks) {
-      return locks is map &&
-        hasExactKeys(locks, [
-          'vaccineByVet', 'vaccineVetName',
-          'dewormingByVet', 'dewormingVetName'
-        ]) &&
-        locks.vaccineByVet is bool &&
-        isStrLen(locks.vaccineVetName, 0, 120) &&
-        locks.dewormingByVet is bool &&
-        isStrLen(locks.dewormingVetName, 0, 120);
-    }
-
     function isValidPet(data) {
-      return data.keys().hasAll(requiredPetFields()) &&
-        data.keys().hasOnly(allowedPetFields()) &&
+      return data.keys().hasOnly([
+          'id', 'ownerId', 'linkedVetIds', 'shareCode', 'lastLinkCode',
+          'name', 'type', 'birthday', 'weight', 'gender', 'breed', 'chip',
+          'lastVaccineDate', 'nextVaccineDate', 'vaccineType',
+          'lastDewormingDate', 'nextDewormingDate', 'dewormingProduct',
+          'ownerMedicalHistory', 'vetMedicalHistory', 'weightHistory',
+          'files', 'vetExamsMeta', 'emergencyContact', 'prescriptions',
+          'clinicalLocks', 'ownerUpdatedAt', 'clinicalUpdatedAt', 'updatedAt'
+        ]) &&
         data.id is int &&
-        isStrLen(data.ownerId, 1, 128) &&
-        isListMax(data.linkedVetIds, 25) &&
-        isStrLen(data.shareCode, 6, 20) &&
-        (!('lastLinkCode' in data) || isStrLen(data.lastLinkCode, 0, 160)) &&
-        isStrLen(data.name, 0, 120) &&
-        isStrLen(data.type, 0, 120) &&
-        isStrLen(data.birthday, 0, 120) &&
-        isStrLen(data.weight, 0, 120) &&
-        isStrLen(data.gender, 0, 120) &&
-        isStrLen(data.breed, 0, 120) &&
-        isStrLen(data.chip, 0, 120) &&
-        isStrLen(data.lastVaccineDate, 0, 160) &&
-        isStrLen(data.nextVaccineDate, 0, 160) &&
-        isStrLen(data.vaccineType, 0, 160) &&
-        isStrLen(data.lastDewormingDate, 0, 160) &&
-        isStrLen(data.nextDewormingDate, 0, 160) &&
-        isStrLen(data.dewormingProduct, 0, 160) &&
-        isListMax(data.ownerMedicalHistory, 100) &&
-        isListMax(data.vetMedicalHistory, 100) &&
-        isListMax(data.weightHistory, 150) &&
-        isValidPetFiles(data.files) &&
-        isListMax(data.vetExamsMeta, 25) &&
-        isValidEmergencyContact(data.emergencyContact) &&
-        isListMax(data.prescriptions, 40) &&
-        isValidClinicalLocks(data.clinicalLocks) &&
-        isStrLen(data.ownerUpdatedAt, 0, 64) &&
-        isStrLen(data.clinicalUpdatedAt, 0, 64) &&
-        isStrLen(data.updatedAt, 0, 64);
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.linkedVetIds is list && data.linkedVetIds.size() <= 25 &&
+        data.shareCode is string && data.shareCode.size() >= 6 && data.shareCode.size() <= 20 &&
+        (!('lastLinkCode' in data) || (data.lastLinkCode is string && data.lastLinkCode.size() <= 160)) &&
+        data.name is string && data.name.size() <= 120 &&
+        data.type is string && data.type.size() <= 120 &&
+        data.birthday is string && data.birthday.size() <= 120 &&
+        data.weight is string && data.weight.size() <= 120 &&
+        data.gender is string && data.gender.size() <= 120 &&
+        data.breed is string && data.breed.size() <= 120 &&
+        data.chip is string && data.chip.size() <= 120 &&
+        data.lastVaccineDate is string && data.lastVaccineDate.size() <= 160 &&
+        data.nextVaccineDate is string && data.nextVaccineDate.size() <= 160 &&
+        data.vaccineType is string && data.vaccineType.size() <= 160 &&
+        data.lastDewormingDate is string && data.lastDewormingDate.size() <= 160 &&
+        data.nextDewormingDate is string && data.nextDewormingDate.size() <= 160 &&
+        data.dewormingProduct is string && data.dewormingProduct.size() <= 160 &&
+        data.ownerMedicalHistory is list && data.ownerMedicalHistory.size() <= 100 &&
+        data.vetMedicalHistory is list && data.vetMedicalHistory.size() <= 100 &&
+        data.weightHistory is list && data.weightHistory.size() <= 150 &&
+        data.vetExamsMeta is list && data.vetExamsMeta.size() <= 25 &&
+        data.prescriptions is list && data.prescriptions.size() <= 40 &&
+        data.ownerUpdatedAt is string && data.ownerUpdatedAt.size() <= 64 &&
+        data.clinicalUpdatedAt is string && data.clinicalUpdatedAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64 &&
+        data.emergencyContact is map &&
+        data.emergencyContact.keys().hasOnly(['name', 'phone', 'address']) &&
+        (!('name' in data.emergencyContact) || (data.emergencyContact.name is string && data.emergencyContact.name.size() <= 120)) &&
+        (!('phone' in data.emergencyContact) || (data.emergencyContact.phone is string && data.emergencyContact.phone.size() <= 40)) &&
+        (!('address' in data.emergencyContact) || (data.emergencyContact.address is string && data.emergencyContact.address.size() <= 200)) &&
+        data.files is map &&
+        data.files.keys().hasOnly(['petImage', 'vaccineCard', 'ownerExamsMeta']) &&
+        data.files.petImage is string && data.files.petImage.size() <= 250000 &&
+        data.files.vaccineCard is string && data.files.vaccineCard.size() <= 250000 &&
+        data.files.ownerExamsMeta is list && data.files.ownerExamsMeta.size() <= 25 &&
+        data.clinicalLocks is map &&
+        data.clinicalLocks.keys().hasOnly([
+          'vaccineByVet', 'vaccineVetName', 'dewormingByVet', 'dewormingVetName'
+        ]) &&
+        data.clinicalLocks.vaccineByVet is bool &&
+        data.clinicalLocks.vaccineVetName is string && data.clinicalLocks.vaccineVetName.size() <= 120 &&
+        data.clinicalLocks.dewormingByVet is bool &&
+        data.clinicalLocks.dewormingVetName is string && data.clinicalLocks.dewormingVetName.size() <= 120;
+    }
+
+    function canOwnerUpdatePet(before, after, isOwnerVet) {
+      return (
+        isOwnerVet ? (
+          after.id == before.id &&
+          after.ownerId == before.ownerId &&
+          !after.diff(before).affectedKeys().hasAny(['lastLinkCode']) &&
+          before.linkedVetIds.hasAll(after.linkedVetIds)
+        ) : (
+          after.id == before.id &&
+          after.ownerId == before.ownerId &&
+          !after.diff(before).affectedKeys().hasAny(['lastLinkCode']) &&
+          after.vetMedicalHistory == before.vetMedicalHistory &&
+          after.vetExamsMeta == before.vetExamsMeta &&
+          after.prescriptions == before.prescriptions &&
+          after.clinicalLocks == before.clinicalLocks &&
+          after.clinicalUpdatedAt == before.clinicalUpdatedAt &&
+          (
+            before.clinicalLocks.vaccineByVet != true || (
+              after.lastVaccineDate == before.lastVaccineDate &&
+              after.nextVaccineDate == before.nextVaccineDate &&
+              after.vaccineType == before.vaccineType &&
+              after.files.vaccineCard == before.files.vaccineCard
+            )
+          ) &&
+          (
+            before.clinicalLocks.dewormingByVet != true || (
+              after.lastDewormingDate == before.lastDewormingDate &&
+              after.nextDewormingDate == before.nextDewormingDate &&
+              after.dewormingProduct == before.dewormingProduct
+            )
+          ) &&
+          before.linkedVetIds.hasAll(after.linkedVetIds)
+        )
+      );
+    }
+
+    function canNonOwnerVetUpdatePet(before, after) {
+      return (request.auth.uid in before.linkedVetIds) ? (
+        // Linked Vet Clinical Update or Self-Unlink
+        after.diff(before).affectedKeys().hasOnly([
+          'weight', 'weightHistory',
+          'lastVaccineDate', 'nextVaccineDate', 'vaccineType',
+          'lastDewormingDate', 'nextDewormingDate', 'dewormingProduct',
+          'vetMedicalHistory', 'vetExamsMeta', 'prescriptions',
+          'clinicalLocks', 'clinicalUpdatedAt', 'updatedAt'
+        ]) ||
+        (
+          after.diff(before).affectedKeys().hasOnly(['linkedVetIds', 'updatedAt']) &&
+          !(request.auth.uid in after.linkedVetIds) &&
+          before.linkedVetIds.hasAll(after.linkedVetIds) &&
+          after.linkedVetIds.size() < before.linkedVetIds.size()
+        )
+      ) : (
+        // Vet QR-Link (must prove knowledge of pet's shareCode bound to caller UID)
+        after.diff(before).affectedKeys().hasOnly(['linkedVetIds', 'updatedAt', 'lastLinkCode']) &&
+        after.lastLinkCode == request.auth.uid + ':' + before.shareCode &&
+        after.linkedVetIds.hasAll(before.linkedVetIds) &&
+        request.auth.uid in after.linkedVetIds &&
+        after.linkedVetIds.size() == before.linkedVetIds.size() + 1 &&
+        after.linkedVetIds.size() <= 25
+      );
+    }
+
+    function canUpdatePet() {
+      return (
+        (
+          isActiveUser() && (
+            resource.data.ownerId == request.auth.uid
+              ? canOwnerUpdatePet(resource.data, request.resource.data, userData().role == 'vet')
+              : (userData().role == 'vet' && canNonOwnerVetUpdatePet(resource.data, request.resource.data))
+          )
+        ) ||
+        (
+          isAdmin() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['linkedVetIds', 'updatedAt']) &&
+          resource.data.linkedVetIds.hasAll(request.resource.data.linkedVetIds)
+        )
+      ) && isValidPet(request.resource.data);
     }
 
     function isValidExam(data) {
@@ -466,95 +516,7 @@ service cloud.firestore {
           )
         );
 
-      allow update: if isValidPet(request.resource.data) && (
-        // 1) Non-vet Owner: cannot alter vet-authored fields or locked vaccine/deworming fields
-        (
-          isActiveUser() &&
-          !isVet() &&
-          resource.data.ownerId == request.auth.uid &&
-          areImmutableFieldsUnchanged([
-            'id', 'ownerId', 'vetMedicalHistory',
-            'vetExamsMeta', 'prescriptions', 'clinicalLocks',
-            'clinicalUpdatedAt', 'lastLinkCode'
-          ]) &&
-          request.resource.data.id == resource.data.id &&
-          request.resource.data.ownerId == resource.data.ownerId &&
-          request.resource.data.vetMedicalHistory == resource.data.vetMedicalHistory &&
-          request.resource.data.vetExamsMeta == resource.data.vetExamsMeta &&
-          request.resource.data.prescriptions == resource.data.prescriptions &&
-          request.resource.data.clinicalLocks == resource.data.clinicalLocks &&
-          request.resource.data.clinicalUpdatedAt == resource.data.clinicalUpdatedAt &&
-          (
-            resource.data.clinicalLocks.vaccineByVet != true || (
-              request.resource.data.lastVaccineDate == resource.data.lastVaccineDate &&
-              request.resource.data.nextVaccineDate == resource.data.nextVaccineDate &&
-              request.resource.data.vaccineType == resource.data.vaccineType &&
-              request.resource.data.files.vaccineCard == resource.data.files.vaccineCard
-            )
-          ) &&
-          (
-            resource.data.clinicalLocks.dewormingByVet != true || (
-              request.resource.data.lastDewormingDate == resource.data.lastDewormingDate &&
-              request.resource.data.nextDewormingDate == resource.data.nextDewormingDate &&
-              request.resource.data.dewormingProduct == resource.data.dewormingProduct
-            )
-          ) &&
-          resource.data.linkedVetIds.hasAll(request.resource.data.linkedVetIds)
-        ) ||
-        // 2) Vet-Owner: can edit owner & clinical fields and rotate shareCode; id/ownerId/lastLinkCode immutable; can only keep or revoke vets
-        (
-          isVet() &&
-          resource.data.ownerId == request.auth.uid &&
-          areImmutableFieldsUnchanged(['id', 'ownerId', 'lastLinkCode']) &&
-          request.resource.data.id == resource.data.id &&
-          request.resource.data.ownerId == resource.data.ownerId &&
-          resource.data.linkedVetIds.hasAll(request.resource.data.linkedVetIds)
-        ) ||
-        // 3) Linked Vet Clinical Update
-        (
-          isVet() &&
-          resource.data.ownerId != request.auth.uid &&
-          request.auth.uid in resource.data.linkedVetIds &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'weight', 'weightHistory',
-            'lastVaccineDate', 'nextVaccineDate', 'vaccineType',
-            'lastDewormingDate', 'nextDewormingDate', 'dewormingProduct',
-            'vetMedicalHistory', 'vetExamsMeta', 'prescriptions',
-            'clinicalLocks', 'clinicalUpdatedAt', 'updatedAt'
-          ])
-        ) ||
-        // 4) Linked Vet Self-Unlink
-        (
-          isVet() &&
-          resource.data.ownerId != request.auth.uid &&
-          request.auth.uid in resource.data.linkedVetIds &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['linkedVetIds', 'updatedAt']) &&
-          !(request.auth.uid in request.resource.data.linkedVetIds) &&
-          resource.data.linkedVetIds.hasAll(request.resource.data.linkedVetIds) &&
-          request.resource.data.linkedVetIds.size() < resource.data.linkedVetIds.size()
-        ) ||
-        // 5) Vet QR-Link (must prove knowledge of pet's shareCode bound to caller UID)
-        (
-          isVet() &&
-          resource.data.ownerId != request.auth.uid &&
-          !(request.auth.uid in resource.data.linkedVetIds) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'linkedVetIds', 'updatedAt', 'lastLinkCode'
-          ]) &&
-          'lastLinkCode' in request.resource.data.diff(resource.data).affectedKeys() &&
-          request.resource.data.lastLinkCode == request.auth.uid + ':' + resource.data.shareCode &&
-          request.resource.data.linkedVetIds.hasAll(resource.data.linkedVetIds) &&
-          request.auth.uid in request.resource.data.linkedVetIds &&
-          request.resource.data.linkedVetIds.size() == resource.data.linkedVetIds.size() + 1 &&
-          request.resource.data.linkedVetIds.size() <= 25
-        ) ||
-        // 6) Admin Unlink
-        (
-          isAdmin() &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['linkedVetIds', 'updatedAt']) &&
-          resource.data.linkedVetIds.hasAll(request.resource.data.linkedVetIds)
-        )
-      );
+      allow update: if canUpdatePet();
 
       allow delete: if isAdmin() ||
         (isActiveUser() && resource.data.ownerId == request.auth.uid);

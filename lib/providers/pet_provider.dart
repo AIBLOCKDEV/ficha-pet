@@ -229,6 +229,10 @@ class PetProvider with ChangeNotifier {
       return;
     }
 
+    if (newPush && (userChanged || notifPrefsChanged)) {
+      await _notificationService.requestPermission();
+    }
+
     if (userChanged) {
       _stopMessagePolling();
       await loadPets();

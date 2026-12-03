@@ -28,10 +28,10 @@ abstract class LocalNotificationGateway {
 }
 
 class FlutterLocalNotificationAdapter implements LocalNotificationGateway {
-  static const String _channelId = 'ficha_pet_reminders';
-  static const String _channelName = 'Recordatorios Ficha Pet';
+  static const String _channelId = 'ficha_pet_alerts';
+  static const String _channelName = 'Notificaciones Ficha Pet';
   static const String _channelDescription =
-      'Alertas anticipadas y vencidas de vacunas y desparasitaciones';
+      'Alertas de vacunas, desparasitaciones, tratamientos y mensajes clínicos';
 
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
@@ -47,11 +47,16 @@ class FlutterLocalNotificationAdapter implements LocalNotificationGateway {
           _channelId,
           _channelName,
           channelDescription: _channelDescription,
-          importance: Importance.high,
-          priority: Priority.high,
+          importance: Importance.max,
+          priority: Priority.max,
+          playSound: true,
+          enableVibration: true,
+          ticker: 'Ficha Pet',
         ),
         iOS: DarwinNotificationDetails(
           presentAlert: true,
+          presentBanner: true,
+          presentList: true,
           presentBadge: true,
           presentSound: true,
         ),
@@ -87,7 +92,9 @@ class FlutterLocalNotificationAdapter implements LocalNotificationGateway {
             _channelId,
             _channelName,
             description: _channelDescription,
-            importance: Importance.high,
+            importance: Importance.max,
+            playSound: true,
+            enableVibration: true,
           ),
         );
       }

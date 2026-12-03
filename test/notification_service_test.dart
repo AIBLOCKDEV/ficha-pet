@@ -1,9 +1,19 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:ficha_pet/models/pet.dart';
+import 'package:ficha_pet/models/user.dart';
+import 'package:ficha_pet/providers/pet_provider.dart';
+import 'package:ficha_pet/services/api_service.dart';
 import 'package:ficha_pet/services/local_notification_adapter.dart';
+import 'package:ficha_pet/services/media_storage_service.dart';
 import 'package:ficha_pet/services/notification_service.dart';
+import 'package:ficha_pet/services/secure_session_storage.dart';
+import 'package:ficha_pet/services/storage_service.dart';
 import 'package:ficha_pet/utils/date_utils.dart';
 
 class FakeNotificationGateway implements LocalNotificationGateway {
@@ -317,5 +327,42 @@ void main() {
     expect(first, isTrue);
     expect(second, isFalse);
     expect(gateway.immediateShown.length, 1);
+  });
+
+  test('PetProvider.setActiveUser requests OS notification permission on login when pushEnabled is true', () async {
+    SharedPreferences.setMockInitialValues({});
+    final tempDir = Directory.systemTemp.createTempSync('fp_notif_perm_');
+    addTearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+    final gateway = FakeNotificationGateway();
+    final service = NotificationService(gateway: gateway);
+    final media = MediaStorageService(baseDirProvider: () async => tempDir);
+    final storage = StorageService(
+      baseDirProvider: () async => tempDir,
+      mediaStorage: media,
+    );
+    final session = SecureSessionStorage(store: InMemorySecureKeyValueStore());
+    final api = ApiService(
+      client: MockClient((_) async => http.Response('{"pets":[],"activePetIds":[],"deletedIds":[],"messages":[]}', 200)),
+      sessionStorage: session,
+    );
+    final provider = PetProvider(
+      storageService: storage,
+      mediaStorage: media,
+      apiService: api,
+      notificationService: service,
+    );
+
+    const user = AppUser(
+      id: 'usr_perm_1',
+      name: 'Renny',
+      email: 'renny@test.com',
+      role: 'owner',
+      pushEnabled: true,
+      createdAt: '2026-12-01T10:00:00Z',
+    );
+    await provider.setActiveUser(user);
+    expect(gateway.requestPermissionCalls, 1);
   });
 }

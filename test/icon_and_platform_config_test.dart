@@ -42,6 +42,9 @@ void main() {
       RegExp(r'IPHONEOS_DEPLOYMENT_TARGET = (14|15)\.0;').hasMatch(pbxproj),
       isTrue,
     );
+
+    final appDelegate = File('ios/Runner/AppDelegate.swift').readAsStringSync();
+    expect(appDelegate, contains('UNUserNotificationCenter.current().delegate'));
   });
 
   test('Android manifest, gradle, adaptive icons, and network security config are store-hardened', () {
